@@ -3,6 +3,8 @@
 - [HTTP](http.md): operaciones, autenticación, bodies, respuestas, errores y efectos.
 - [Realtime](realtime.md): WS/SSE/local, comandos, timeline, admisión, señales privadas y STT.
 - [Sincronización](../architecture/synchronization.md): explicación de autoridad y recuperación.
+- [Integración PPTX — P0](pptx.md): contrato de desarrollo y validación prevista;
+  todavía sin soporte runtime. PDF queda aplazado.
 
 La sintaxis se contrasta con tipos y schemas disponibles, y el comportamiento
 con handlers, validadores y consumidores. No hay una especificación OpenAPI o

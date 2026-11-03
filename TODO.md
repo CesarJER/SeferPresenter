@@ -44,6 +44,11 @@ Una casilla completada aquí no certifica un despliegue distinto.
 
 ## Implementación y mantenimiento pendientes
 
+- [ ] Módulo PPTX: conectar el [contrato P0](docs/api/pptx.md) y sus tipos
+  portables en entregas acotadas. P1 (preparador) y P2 (integración manual)
+  requieren autorización de alcance; PDF queda aplazado. P0 no habilita runtime
+  ni acredita aceptación del motor/transporte en el producto.
+
 - [x] Cerrar la invalidación de streams Audience ya abiertos al rotar una sesión
   CONTROLLED; comprobar que no reciben proyección posterior sin nueva admisión.
   Resuelto en commit d62b4c6.

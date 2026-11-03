@@ -1,0 +1,18 @@
+{
+  "name": "@sefer-presenter/pptx-preparer",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Optional PPTX preparation module for SeferPresenter (P1)",
+  "license": "GPL-3.0-or-later",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs"
+  },
+  "engines": {
+    "node": "24.x"
+  },
+  "dependencies": {
+    "pptx2html": "https://codeload.github.com/g21589/PPTX2HTML/tar.gz/c8a96ebef4516e9d483c0bc54c61a3245c15aeb4"
+  }
+}
