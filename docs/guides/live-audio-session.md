@@ -26,6 +26,9 @@ Un estado available no prueba conectividad ICE ni recepción de sonido.
 4. Conceder palabra desde Control. En Audience activar explícitamente el
    micrófono y aceptar permiso del navegador. Hablar una frase de prueba;
    comprobar pista publicada y recepción audible en otro dispositivo.
+   Si la fila muestra wifi rojo tachado, pulsar «Reconectar audio» y esperar
+   confirmación de conexión antes de conceder palabra. La orden conserva el quiz
+   y el chat, y no activa el micrófono. Requiere Control y Audience compatibles.
 5. Silenciar: comprobar que cesa la publicación audible. Retirar palabra:
    comprobar que Audience vuelve a LISTENER sin permiso de publicar.
 6. En una prueba controlada, restringir y rescatar al participante.

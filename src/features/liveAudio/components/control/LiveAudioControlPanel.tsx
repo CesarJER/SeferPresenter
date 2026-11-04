@@ -34,6 +34,7 @@ interface LiveAudioControlPanelProps {
   onMuteAll: () => void;
   onGrantAllQueue: () => void;
   onGrant: (id: string) => void;
+  onReconnect?: (id: string) => void;
   onRevoke: (id: string) => void;
   onMute: (id: string) => void;
   onKick: (id: string) => void;
@@ -76,6 +77,7 @@ export const LiveAudioControlPanel: React.FC<LiveAudioControlPanelProps> = ({
   onMuteAll,
   onGrantAllQueue,
   onGrant,
+  onReconnect,
   onRevoke,
   onMute,
   onKick,
@@ -166,6 +168,7 @@ export const LiveAudioControlPanel: React.FC<LiveAudioControlPanelProps> = ({
               participants={participants} 
               isControlAuthorized={isControlAuthorized}
               onGrant={onGrant}
+              onReconnect={onReconnect}
               onKick={onKick}
               onRescue={onRescue}
               onBlock={onBlock}
@@ -188,6 +191,7 @@ export const LiveAudioControlPanel: React.FC<LiveAudioControlPanelProps> = ({
               participants={participants} 
               isControlAuthorized={isControlAuthorized}
               onRevoke={onRevoke}
+              onReconnect={onReconnect}
               onMute={onMute}
               onKick={onKick}
               onRescue={onRescue}
@@ -201,6 +205,7 @@ export const LiveAudioControlPanel: React.FC<LiveAudioControlPanelProps> = ({
               participants={participants} 
               isControlAuthorized={isControlAuthorized}
               onGrant={onGrant}
+              onReconnect={onReconnect}
               onKick={onKick}
               onRescue={onRescue}
               onBlock={onBlock}

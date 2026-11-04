@@ -1,7 +1,7 @@
 import { translate } from '../../../../i18n/runtime';
 import { useUiTranslation } from '../../../../i18n/useUiTranslation';
 import React, { useState } from 'react';
-import { Eye, EyeOff, Hand, MessageSquare, Mic, MicOff, RotateCcw, Trash2, UserCheck, UserX, Volume2, X, XCircle, Loader2 } from 'lucide-react';
+import { Eye, EyeOff, Hand, MessageSquare, Mic, MicOff, RotateCcw, Trash2, UserCheck, UserX, Volume2, WifiOff, X, XCircle, Loader2 } from 'lucide-react';
 import type { LiveAudioConnectionState, MicrophoneTrackState, SpeakerState } from '../../../../types/liveAudio';
 import { LiveAudioStatusBadge, type ParticipantStatus } from '../shared/LiveAudioStatusBadge';
 
@@ -29,6 +29,7 @@ interface LiveAudioParticipantRowProps {
   onSelectVoice?: (id: string) => void;
   isControlAuthorized: boolean;
   onGrant?: (id: string) => void;
+  onReconnect?: (id: string) => void;
   onRevoke?: (id: string) => void;
   onMute?: (id: string) => void;
   onKick?: (id: string) => void;
@@ -50,6 +51,7 @@ export const LiveAudioParticipantRow: React.FC<LiveAudioParticipantRowProps> = (
   onSelectVoice,
   isControlAuthorized,
   onGrant,
+  onReconnect,
   onRevoke,
   onMute,
   onKick,
@@ -66,6 +68,7 @@ export const LiveAudioParticipantRow: React.FC<LiveAudioParticipantRowProps> = (
   const isRequested = participant.speakerState === 'REQUESTED' && !participant.isKicked;
   const isGranted = participant.speakerState === 'GRANTED' && !participant.isKicked;
   const audioReady = participant.liveAudioConnectionState === 'connected' || participant.liveAudioConnectionState === 'reconnected';
+  const audioConnecting = participant.liveAudioConnectionState === 'connecting' || participant.liveAudioConnectionState === 'reconnecting';
   const isListener =
     participant.speakerState === 'LISTENER' &&
     participant.isActiveAudience &&
@@ -80,6 +83,8 @@ export const LiveAudioParticipantRow: React.FC<LiveAudioParticipantRowProps> = (
 
   const badgeStatus: ParticipantStatus = participant.isKicked
     ? 'kicked'
+    : audioConnecting ? 'reconnecting'
+    : !audioReady ? 'disconnected'
     : participant.microphoneTrackState === 'publishing'
       ? 'publishing'
       : participant.microphoneTrackState === 'error'
@@ -99,11 +104,11 @@ export const LiveAudioParticipantRow: React.FC<LiveAudioParticipantRowProps> = (
           aria-pressed={!!voiceSelected} disabled={!voiceSelectable && !voiceSelected}
           onClick={() => onSelectVoice(participant.participantId)}
           className={`rounded-full p-1.5 disabled:opacity-40 ${
-            hasOpenMicrophone ? 'bg-blue-500/20' : ''
+            audioConnecting ? 'bg-orange-500/20' : !audioReady ? 'bg-red-500/20' : hasOpenMicrophone ? 'bg-blue-500/20' : ''
           } ${
             voiceSelected ? 'ring-2 ring-yellow-400' : ''
           } ${
-            participant.microphoneTrackState === 'publishing'
+            audioConnecting ? 'text-orange-400' : !audioReady ? 'text-red-400' : participant.microphoneTrackState === 'publishing'
               ? 'text-orange-400'
               : voiceSelected
                 ? 'text-yellow-300'
@@ -111,7 +116,7 @@ export const LiveAudioParticipantRow: React.FC<LiveAudioParticipantRowProps> = (
                   ? 'text-blue-400'
                   : 'text-gray-400'
           }`}>
-          {participant.microphoneTrackState === 'publishing' ? <Loader2 size={16} className="animate-spin" /> : hasOpenMicrophone ? <Mic size={16} /> : <MicOff size={16} />}
+          {audioConnecting ? <Loader2 size={16} className="animate-spin" /> : !audioReady ? <WifiOff size={16} /> : participant.microphoneTrackState === 'publishing' ? <Loader2 size={16} className="animate-spin" /> : hasOpenMicrophone ? <Mic size={16} /> : <MicOff size={16} />}
         </button> : <LiveAudioStatusBadge status={badgeStatus} isMuted={participant.isMuted} />}
 
         <span
@@ -123,24 +128,33 @@ export const LiveAudioParticipantRow: React.FC<LiveAudioParticipantRowProps> = (
       </div>
 
       <div className="flex items-center gap-2 opacity-100 md:max-w-0 md:opacity-0 md:group-hover:max-w-full md:group-hover:opacity-100 transition-all">
-        {isRequested && onGrant && (
+        {!audioReady && participant.isActiveAudience && !participant.isKicked && onReconnect && (
+          <button type="button" onClick={() => onReconnect(participant.participantId)}
+            disabled={!isControlAuthorized || audioConnecting}
+            className="flex items-center gap-1 bg-red-800 hover:bg-red-700 text-white px-2 py-1 rounded-sm text-xs disabled:opacity-50"
+            title={audioConnecting ? translate('liveAudio:LiveAudioStatusBadge.reconnecting', 'Reconectando...') : translate('liveAudio:LiveAudioParticipantRow.reconnectAudio', 'Reconectar audio')}>
+            <RotateCcw size={14} className={audioConnecting ? 'animate-spin' : ''} />
+            <span>{audioConnecting ? translate('liveAudio:LiveAudioStatusBadge.reconnecting', 'Reconectando...') : translate('liveAudio:LiveAudioParticipantRow.reconnectAudio', 'Reconectar audio')}</span>
+          </button>
+        )}
+        {audioReady && isRequested && onGrant && (
           <button
             onClick={() => onGrant(participant.participantId)}
-            disabled={!audioReady}
+            disabled={!isControlAuthorized}
             className="flex items-center gap-1 bg-green-600 hover:bg-green-500 text-white px-2 py-1 rounded-sm text-xs"
-            title={audioReady ? translate("liveAudio:LiveAudioParticipantRow.grantSpeakingTurn", "Conceder palabra") : translate("liveAudio:LiveAudioParticipantRow.waitingForAudioConnectionAudienceMustRetryAudio", "Esperando conexión de audio; Audience debe reintentar el audio")}
+            title={translate("liveAudio:LiveAudioParticipantRow.grantSpeakingTurn", "Conceder palabra")}
           >
             <Hand size={14} />
             <span className="hidden sm:inline">{translate("liveAudio:LiveAudioParticipantRow.approve", "Aprobar")}</span>
           </button>
         )}
 
-        {isListener && onGrant && (
+        {audioReady && isListener && onGrant && (
           <button
             onClick={() => onGrant(participant.participantId)}
-            disabled={!audioReady}
+            disabled={!isControlAuthorized}
             className="flex items-center gap-1 bg-gray-700 hover:bg-gray-600 text-white px-2 py-1 rounded-sm text-xs"
-            title={audioReady ? translate("liveAudio:LiveAudioParticipantRow.allowMicrophone", "Permitir micrófono") : translate("liveAudio:LiveAudioParticipantRow.waitingForAudioConnectionAudienceMustRetryAudio", "Esperando conexión de audio; Audience debe reintentar el audio")}
+            title={translate("liveAudio:LiveAudioParticipantRow.allowMicrophone", "Permitir micrófono")}
           >
             <MessageSquare size={14} />
             <span className="hidden sm:inline">{translate("liveAudio:LiveAudioParticipantRow.allow", "Permitir")}</span>

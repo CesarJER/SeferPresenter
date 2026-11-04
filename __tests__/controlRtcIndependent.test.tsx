@@ -94,6 +94,20 @@ it('retires the RTC adapter on a presentation-session change even if the Control
   expect(media.publish).not.toHaveBeenCalled();
 });
 
+it('requests a targeted encrypted audio reconnect without granting microphone permission', async () => {
+  const { shared } = await start('enabled');
+  fireEvent.click(screen.getByTitle('Ver panel de usuarios'));
+  fireEvent.click(await screen.findByRole('button', { name: 'Reconectar audio' }));
+  await waitFor(async () => {
+    const frames = (send.mock.calls as unknown as Array<[string, Record<string, unknown>]>)
+      .filter(([type, frame]) => type === 'PRIVATE_CONTROL_SIGNAL' && frame.toParticipantId === participantId);
+    const values = await Promise.all(frames.map(([, frame]) => crypto.decrypt(shared, frame.ciphertext as string, frame.nonce as string)));
+    expect(values.map(value => JSON.parse(value))).toContainEqual({ type: 'RECONNECT_AUDIO', presentationSessionId: 'session-a' });
+  });
+  expect((send.mock.calls as unknown as Array<[string]>).some(([type]) => type === 'LIVE_AUDIO_GRANT_SPEAK')).toBe(false);
+  expect(media.publish).not.toHaveBeenCalled();
+});
+
 it.each(['enabled', 'disabled', 'misconfigured', 'unsupported', 'disconnect', 'loadFailure', 'renderFailure', 'buildFalse'])('keeps the actual owner, inbox, queue, admission and E2EE active with RTC=%s', async scenario => {
   const { panel, shared, keyId } = await start(scenario);
   expect(subscribers.size).toBe(2);

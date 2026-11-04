@@ -94,6 +94,7 @@
   "LiveAudioParticipantRow.approve": "Approve",
   "LiveAudioParticipantRow.allowMicrophone": "Allow microphone",
   "LiveAudioParticipantRow.allow": "Allow",
+  "LiveAudioParticipantRow.reconnectAudio": "Reconnect audio",
   "LiveAudioParticipantRow.muteTrack": "Mute track",
   "LiveAudioParticipantRow.microphoneClosedOrMuted": "Microphone closed or muted",
   "LiveAudioParticipantRow.mute": "Mute",

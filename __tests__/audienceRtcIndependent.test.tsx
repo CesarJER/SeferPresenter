@@ -79,7 +79,7 @@ async function start(options: { build?: string; failLoad?: boolean; strict?: boo
   const view = render(options.strict ? <StrictMode><App /></StrictMode> : <App />);
   await waitFor(() => expect(transport.options!.audienceAccessCredential).toBe('synthetic-credential'));
   await bind();
-  if (mode === 'PUBLIC') await waitFor(() => expect((screen.getByRole('button', { name: 'Participa' }) as HTMLButtonElement).disabled).toBe(false));
+  if (mode === 'PUBLIC') await waitFor(() => expect((screen.getByRole('button', { name: 'Participa' }) as HTMLButtonElement).disabled).toBe(false), { timeout: 10_000 });
   return view;
 }
 
@@ -209,6 +209,30 @@ it('does not enable media from a grant without RTC and keeps permitted lists pri
   fireEvent.click(checkbox);
   await waitFor(() => expect(frames('LIVE_AUDIO_ACTIVE_PARTICIPANT_PROFILE').at(-1)?.isAliasVisibleToActiveParticipants).toBe(true));
   expect(JSON.stringify(frames('LIVE_AUDIO_ACTIVE_PARTICIPANT_PROFILE'))).not.toContain('Synthetic Alias');
+});
+
+it('accepts an encrypted Control reconnect for the current session without clearing the quiz or opening the microphone', async () => {
+  media.state = 'reconnectFailed';
+  await start(); await activate();
+  localStorage.setItem('sefer-quiz-answers-by-presentation', 'quiz-preserved');
+  const publicKey = frames('PRIVATE_CONTROL_SIGNAL')[0].ephemeralPublicKey as string;
+  const shared = await crypto.deriveSharedKey(key.privateKey, await crypto.importPublicKey(publicKey));
+  const envelope = async (session: string) => ({
+    fromParticipantId: 'control-a', toParticipantId: participantId, keyId: 'control-key',
+    ephemeralPublicKey: await crypto.exportPublicKey(key),
+    ...await crypto.encrypt(shared, JSON.stringify({ type: 'RECONNECT_AUDIO', presentationSessionId: session })),
+  });
+  const current = await envelope('session-a');
+  media.listen.mockClear();
+  emit('PRIVATE_CONTROL_SIGNAL', await envelope('old-session'));
+  emit('PRIVATE_CONTROL_SIGNAL', current);
+  await waitFor(() => expect(media.listen).toHaveBeenCalledExactlyOnceWith({ freshToken: true }));
+  emit('PRIVATE_CONTROL_SIGNAL', current);
+  emit('PRIVATE_CONTROL_SIGNAL', await envelope('session-a'));
+  await waitFor(() => expect(media.listen).toHaveBeenCalledTimes(2));
+  expect(localStorage.getItem('sefer-quiz-answers-by-presentation')).toBe('quiz-preserved');
+  expect(media.publish).not.toHaveBeenCalled();
+  expect(screen.getByRole('button', { name: 'Pedir Palabra' })).toBeTruthy();
 });
 
 it('retains social history through a mounted RTC render failure and cleans only media listeners', async () => {

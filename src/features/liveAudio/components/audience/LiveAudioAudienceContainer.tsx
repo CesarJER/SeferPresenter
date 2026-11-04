@@ -20,7 +20,7 @@ export default function LiveAudioAudienceContainer({ subscribeToWsMessage, onMed
   const {
     participantId, privateSignals, canParticipate,
     isActive, isPendingWord, isWordGranted, setIsWordGranted, setIsPendingWord,
-    externalBroadcastState, externalBroadcastRevision, microphoneConfig, setMediaStatus,
+    externalBroadcastState, externalBroadcastRevision, microphoneConfig, setMediaStatus, audioReconnectRevision,
   } = useAudienceParticipation();
   const microphoneConsentRevisionRef = useRef(0);
   const isActivatingMicrophoneRef = useRef(false);
@@ -51,6 +51,13 @@ export default function LiveAudioAudienceContainer({ subscribeToWsMessage, onMed
     autoConnect: availability === 'enabled',
     microphoneVolumePercent: microphoneVolume,
   });
+
+  const handledAudioReconnectRef = useRef(0);
+  useEffect(() => {
+    if (!audioReconnectRevision || audioReconnectRevision === handledAudioReconnectRef.current) return;
+    handledAudioReconnectRef.current = audioReconnectRevision;
+    if (availability === 'enabled' && canParticipate() && isActive) void retryAudio({ freshToken: true });
+  }, [audioReconnectRevision, availability, canParticipate, isActive, retryAudio]);
 
   useEffect(() => {
     if (!sessionRevision) return;
