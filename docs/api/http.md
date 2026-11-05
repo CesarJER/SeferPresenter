@@ -172,6 +172,12 @@ Cada envío requiere `presentationId`:
 | QUIZ_FINAL_SCORE_AGGREGATE | submissionId, requestId: entero ≥0, rank: entero 1..100 |
 | QUIZ_CLEAR_ANSWERS | slideId opcional |
 
+Audience guarda la puntuación local y encola QUIZ_QUESTION_RESULT_AGGREGATE al
+enviar la respuesta, también cuando la pregunta se envía automáticamente al
+expirar/completar el tiempo. La cita se contabiliza antes de revelar la respuesta;
+solo viaja isCitaCorrect, sin la referencia escrita. Revelar la respuesta conserva
+el aporte ya enviado; un cambio posterior del bonus actualiza la puntuación local.
+
 Los identificadores admiten 1..160 caracteres `[A-Za-z0-9._:-]`; claves de objeto
 peligrosas se rechazan. La validación y umbral están en
 [quiz-message-validation](../../server/quiz-message-validation.mjs).

@@ -109,18 +109,17 @@ export const QuizAudienceView: React.FC<QuizAudienceViewProps> = ({
     getMetadata().then(setMetadata).catch(console.error);
   }, []);
 
-  // Score for respuesta phase
-  const questionScore = isRespuesta ? scoreAnswer(quizData, answer) : null;
+  // Count submitted references before the answer is revealed.
+  const questionScore = !isResults && (answer.submitted || isRespuesta) ? scoreAnswer(quizData, answer) : null;
 
-  // Save score locally when on 'respuesta'
   useEffect(() => {
-    if (isRespuesta && questionScore && onSaveScore) {
+    if (questionScore && onSaveScore) {
       // Avoid infinite loop if the score hasn't actually changed
       if (JSON.stringify(savedScore) !== JSON.stringify(questionScore)) {
         onSaveScore(questionScore);
       }
     }
-  }, [isRespuesta, questionScore, savedScore, onSaveScore]);
+  }, [questionScore, savedScore, onSaveScore]);
 
   // Aggregate total score when on 'results' slide
   const [totalScore, setTotalScore] = React.useState<QuizTotalScore | null>(null);
