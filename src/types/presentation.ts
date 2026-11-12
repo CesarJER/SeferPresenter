@@ -1,3 +1,5 @@
+import type { PptxBlockData, PptxPresentationStep } from './pptx';
+
 export type SeferOnlineRefPayload = {
   book?: string;
   chapter?: number | string;
@@ -83,7 +85,7 @@ export interface Slide {
   label: string;
   lines: string[];
   background?: string;
-  type?: 'text' | 'media' | 'tanaj' | 'sefer' | 'quiz';
+  type?: 'text' | 'media' | 'tanaj' | 'sefer' | 'quiz' | 'pptx';
   mediaSrc?: string;
   mediaFit?: 'cover' | 'contain' | 'fill';
   mediaShowBg?: boolean;
@@ -101,6 +103,8 @@ export interface Slide {
   scriptureVerseBackgrounds?: Record<string, string>;
   /** Present only when type === 'quiz' */
   quizData?: QuizData;
+  /** Present only when type === 'pptx' */
+  pptx?: PptxBlockData;
 }
 
 export interface VideoState {
@@ -143,4 +147,5 @@ export type AppMode = 'slides' | 'scripture' | 'seferManual';
 export type PresentationStep =
   | { type: 'normal'; slideIndex: number }
   | { type: 'quiz'; slideIndex: number; subslideIndex: number }
-  | { type: 'scripture'; slideIndex: number; book: string; chapter: string; verse: string };
+  | { type: 'scripture'; slideIndex: number; book: string; chapter: string; verse: string }
+  | PptxPresentationStep;

@@ -1,8 +1,14 @@
 import { translate } from '../../i18n/runtime';
 import { useUiTranslation } from '../../i18n/useUiTranslation';
-import React from 'react';
-import { FileText, HelpCircle, Image as ImageIcon, Languages, Layers, Plus, Save, Table, Video, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { FileText, HelpCircle, Image as ImageIcon, Languages, Layers, Plus, Presentation as PresentationIcon, RefreshCw, Save, Table, Video, X } from 'lucide-react';
 import type { Presentation, QuizData, Slide, VideoState } from '../../types/presentation';
+import type { PptxPackageManifest } from '../../types/pptx';
+import type {
+  PptxManifestError,
+  PptxPackageCatalogResult,
+  PptxPackageSummary,
+} from '../../features/pptx/pptxPackagesApi';
 import { CustomSearchSelect } from '../shared/CustomSearchSelect';
 import { FormatLegend } from '../shared/FormatLegend';
 import { SlideRow } from './SlideRow';
@@ -87,7 +93,13 @@ interface PresentationEditorProps {
   handleAddSlide: () => void;
   handleAddMediaSlide: () => void;
   handleAddQuizSlide: () => void;
+  handleAddPptxSlide?: (pkg: PptxPackageSummary) => void;
   handleTransliterate: () => void;
+  pptxManifests?: ReadonlyMap<string, PptxPackageManifest>;
+  pptxManifestErrors?: ReadonlyMap<string, PptxManifestError>;
+  pptxCatalog?: PptxPackageCatalogResult | null;
+  pptxCatalogLoading?: boolean;
+  onReloadPptxCatalog?: () => void;
 }
 
 export const PresentationEditor: React.FC<PresentationEditorProps> = ({
@@ -147,8 +159,33 @@ export const PresentationEditor: React.FC<PresentationEditorProps> = ({
   handleAddSlide,
   handleAddMediaSlide,
   handleAddQuizSlide,
+  handleAddPptxSlide,
   handleTransliterate,
-}) => { useUiTranslation('control'); return ((              <div id="section-presentation-editor">
+  pptxManifests,
+  pptxManifestErrors,
+  pptxCatalog = null,
+  pptxCatalogLoading = false,
+  onReloadPptxCatalog,
+}) => {
+  useUiTranslation('control');
+  const [selectedPptxId, setSelectedPptxId] = useState<string>('');
+  const availablePptxPackages = useMemo(
+    () => pptxCatalog?.packages ?? [],
+    [pptxCatalog?.packages],
+  );
+  useEffect(() => {
+    if (availablePptxPackages.length === 0) {
+      setSelectedPptxId('');
+      return;
+    }
+    if (!availablePptxPackages.some((pkg) => pkg.packageId === selectedPptxId)) {
+      setSelectedPptxId(availablePptxPackages[0].packageId);
+    }
+  }, [availablePptxPackages, selectedPptxId]);
+  const selectedPptxPkg =
+    availablePptxPackages.find((pkg) => pkg.packageId === selectedPptxId) ?? null;
+
+  return ((              <div id="section-presentation-editor">
                 {/* Header del Editor */}
                 <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between rounded-md bg-gray-900 border border-gray-700 p-3 mb-3">
                   <div className="flex items-center gap-2.5 flex-1 min-w-0">
@@ -384,6 +421,8 @@ export const PresentationEditor: React.FC<PresentationEditorProps> = ({
                               handleMoveDown={handleMoveDown}
                               handleDeleteSlide={handleDeleteSlide}
                               handleChangeSlideType={handleChangeSlideType}
+                              pptxManifests={pptxManifests}
+                              pptxManifestErrors={pptxManifestErrors}
                             />
                           ))}
                         </tbody>
@@ -432,6 +471,60 @@ export const PresentationEditor: React.FC<PresentationEditorProps> = ({
                         <span className="text-[11px] font-black text-gray-400">+</span>
                         <HelpCircle size={14} className="text-gray-400" />
                       </button>
+
+                      {handleAddPptxSlide && (
+                        <div className="flex flex-wrap items-center gap-1.5 ps-2 border-l border-gray-800">
+                          {pptxCatalogLoading ? (
+                            <span className="text-[11px] text-gray-400">Cargando paquetes PPTX…</span>
+                          ) : pptxCatalog && !pptxCatalog.available ? (
+                            <span className="text-[11px] text-amber-300">
+                              {pptxCatalog.message || 'Módulo PPTX no disponible'}
+                            </span>
+                          ) : availablePptxPackages.length > 0 ? (
+                            <>
+                              <select
+                                aria-label="Paquete PPTX preparado"
+                                value={selectedPptxId}
+                                onChange={(e) => setSelectedPptxId(e.target.value)}
+                                className="max-w-56 bg-gray-900 border border-gray-700 rounded-sm px-2 py-1 text-[11px] text-gray-200 focus:outline-hidden focus:border-yellow-500"
+                              >
+                                {availablePptxPackages.map((pkg) => (
+                                  <option key={pkg.packageId} value={pkg.packageId}>
+                                    {pkg.packageId.slice(0, 10)}… ({pkg.pageCount} pág · {pkg.stopCount} paradas)
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                disabled={!selectedPptxPkg}
+                                onClick={() => {
+                                  if (selectedPptxPkg) handleAddPptxSlide(selectedPptxPkg);
+                                }}
+                                className="flex items-center gap-1 px-2 py-1 rounded-sm bg-amber-900/40 hover:bg-amber-800/60 border border-amber-700/60 text-amber-200 hover:text-white text-[11px] font-semibold disabled:opacity-40 cursor-pointer"
+                                title="Añadir bloque PPTX manual"
+                              >
+                                <Plus size={12} />
+                                <PresentationIcon size={13} />
+                                <span>PPTX</span>
+                              </button>
+                            </>
+                          ) : (
+                            <span className="text-[11px] text-gray-400">
+                              Sin paquetes PPTX preparados
+                            </span>
+                          )}
+                          {onReloadPptxCatalog && (
+                            <button
+                              type="button"
+                              onClick={onReloadPptxCatalog}
+                              className="p-1 text-gray-400 hover:text-white rounded-sm hover:bg-gray-800 cursor-pointer"
+                              title="Recargar paquetes PPTX"
+                            >
+                              <RefreshCw size={12} />
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
                 ) : (

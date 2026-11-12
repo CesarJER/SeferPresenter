@@ -101,8 +101,12 @@ La tabla de sintaxis al final se extrajo de RemoteCommandPayload. La enforcement
 está en [reducer](../../server/projection-state-reducer.mjs) y sus validadores;
 el productor es App/main-control y Voice usa SCRIPTURE_PROJECT existente.
 La consecuencia observable es un snapshot de backend, no una promesa de ACK
-dedicado por comando. RESET_STATE con clearSession requiere que persista el
-nuevo límite de sesión; el fallo no debe describirse como reset exitoso.
+dedicado por comando. En bloques `type: 'pptx'` (P2 manual), `SELECT_STEP`
+exige `pptxTarget` (`PptxSelectionGuard`), comprobando presentación, slide,
+paquete, parada y capacidades antes de actualizar `pptxState: PptxProjectionState | null`
+en `SYNC_STATE` (sin incluir HTML, frames ni binarios). RESET_STATE con
+clearSession requiere que persista el nuevo límite de sesión; el fallo no debe
+describirse como reset exitoso.
 
 ## Timeline
 
@@ -348,7 +352,7 @@ Fuente: [src/types/sync.ts](../../src/types/sync.ts). Los tipos referenciados si
 
 | Variante | Forma declarada |
 | --- | --- |
-| `SELECT_STEP` | `{ command: 'SELECT_STEP'; stepIndex: number }` |
+| `SELECT_STEP` | `{ command: 'SELECT_STEP'; stepIndex: number; pptxTarget?: PptxSelectionGuard }` |
 | `SELECT_PRESENTATION_AND_SLIDE` | `{ command: 'SELECT_PRESENTATION_AND_SLIDE'; presentation: Presentation \| null; slideIndex: number; direction?: 'forward' \| 'backward'; targetVerse?: string }` |
 | `TOGGLE_APP_MODE` | `{ command: 'TOGGLE_APP_MODE'; mode: AppMode }` |
 | `TOGGLE_BG_LOCK` | `{ command: 'TOGGLE_BG_LOCK'; locked: boolean }` |

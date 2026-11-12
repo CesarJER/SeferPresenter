@@ -3,6 +3,7 @@ import { loadCatalog } from '../utils/catalogApi';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AudioState, AudioSyncMap, AudioTimelineState } from '../types/audio';
 import type { AppMode, Presentation, ScriptureNavState, VideoState } from '../types/presentation';
+import type { PptxProjectionState } from '../types/pptx';
 import type { QuizSyncState } from '../types/quiz';
 import type { RemoteCommandPayload, DisplayTelemetryState, AutoduckState } from '../types/sync';
 import { normalizePresentation } from '../utils/normalizePresentation';
@@ -22,6 +23,7 @@ interface SyncStateOptions {
   scriptureState?: ScriptureNavState | null;
   audioState?: AudioState;
   quizState?: QuizSyncState | null;
+  pptxState?: PptxProjectionState | null;
   autoduckState?: AutoduckState;
   stepIndex?: number;
 }
@@ -43,6 +45,7 @@ interface UseSyncStateProps {
   appModeRef: React.MutableRefObject<AppMode>;
   scriptureStateRef: React.MutableRefObject<ScriptureNavState | null>;
   quizStateRef?: React.MutableRefObject<QuizSyncState | null>;
+  pptxStateRef?: React.MutableRefObject<PptxProjectionState | null>;
   autoduckStateRef: React.MutableRefObject<AutoduckState>;
   // State setters
   setCurrentPresentation: (p: Presentation | null) => void;
@@ -57,6 +60,7 @@ interface UseSyncStateProps {
   setAudioState: (state: AudioState) => void;
   setAudioSyncMaps: (maps: AudioSyncMap[]) => void;
   setQuizState?: (state: QuizSyncState | null) => void;
+  setPptxState?: (state: PptxProjectionState | null) => void;
   setAutoduckState: (state: AutoduckState) => void;
   onAudioTimelineState?: (state: AudioTimelineState) => void;
   audienceAccessCredential?: string | null;
@@ -183,11 +187,11 @@ export function useSyncState(props: UseSyncStateProps) {
     currentPresentationRef, currentSlideIndexRef, currentStepIndexRef, backgroundLockRef,
     lockedBackgroundValueRef, userSelectedBackgroundRef, videoStateRef,
     audioStateRef, appModeRef, scriptureStateRef,
-    quizStateRef, autoduckStateRef,
+    quizStateRef, pptxStateRef, autoduckStateRef,
     setCurrentPresentation, setCurrentSlideIndex, setCurrentStepIndex, setBackgroundLock,
     setLockedBackgroundValue, setUserSelectedBackground, setVideoState,
     setAppMode, setScriptureState, setAudioState, setAudioSyncMaps,
-    setQuizState, setAutoduckState, onAudioTimelineState,
+    setQuizState, setPptxState, setAutoduckState, onAudioTimelineState,
     audienceAccessCredential, audienceAuthorized = true, audienceSseTicket,
     onAudienceSseReconnect, onWsMessage,
   } = props;
@@ -333,7 +337,7 @@ export function useSyncState(props: UseSyncStateProps) {
   const syncState = useCallback((opts: SyncStateOptions) => {
     const {
       presentation, slideIndex, bgLock, lockedBg, userSelectedBg,
-      videoState, appMode, scriptureState, audioState, quizState,
+      videoState, appMode, scriptureState, audioState, quizState, pptxState,
       autoduckState, stepIndex,
     } = opts;
 
@@ -342,6 +346,7 @@ export function useSyncState(props: UseSyncStateProps) {
     const activeScriptureState = scriptureState !== undefined ? scriptureState : scriptureStateRef.current;
     const activeAudioState = audioState !== undefined ? audioState : audioStateRef.current;
     const activeQuizState = quizState !== undefined ? quizState : quizStateRef?.current ?? null;
+    const activePptxState = pptxState !== undefined ? pptxState : pptxStateRef?.current ?? null;
     const activeAutoduckState = autoduckState !== undefined ? autoduckState : autoduckStateRef.current;
     const activeStepIndex = stepIndex !== undefined ? stepIndex : currentStepIndexRef.current;
 
@@ -349,6 +354,7 @@ export function useSyncState(props: UseSyncStateProps) {
     if (videoState !== undefined) videoStateRef.current = activeVideoState;
     if (audioState !== undefined) audioStateRef.current = activeAudioState;
     if (quizState !== undefined && quizStateRef) quizStateRef.current = activeQuizState;
+    if (pptxState !== undefined && pptxStateRef) pptxStateRef.current = activePptxState;
     if (autoduckState !== undefined) autoduckStateRef.current = activeAutoduckState;
 
     persistState(presentation, slideIndex, bgLock, lockedBg);
@@ -367,6 +373,7 @@ export function useSyncState(props: UseSyncStateProps) {
       scriptureState: activeScriptureState,
       audioState: activeAudioState,
       quizState: activeQuizState,
+      pptxState: activePptxState,
       autoduckState: activeAutoduckState,
       stepIndex: activeStepIndex,
     });
@@ -378,7 +385,7 @@ export function useSyncState(props: UseSyncStateProps) {
     } else {
       postOperatorUpdate('/api/state', payload).catch(err => console.error('Error syncing state to network', err));
     }
-  }, [channel, isControlMode, persistState, videoStateRef, appModeRef, scriptureStateRef, audioStateRef, quizStateRef, autoduckStateRef, currentStepIndexRef, clientIdRef, wsStatus]);
+  }, [channel, isControlMode, persistState, videoStateRef, appModeRef, scriptureStateRef, audioStateRef, quizStateRef, pptxStateRef, autoduckStateRef, currentStepIndexRef, clientIdRef, wsStatus]);
 
   const emitCommand = useCallback((payload: RemoteCommandPayload) => {
     const message = makeSyncMessage({
@@ -549,6 +556,11 @@ export function useSyncState(props: UseSyncStateProps) {
       quizStateRef.current = incomingQuizState;
       setQuizState(incomingQuizState);
     }
+    if (safeData.pptxState !== undefined && setPptxState) {
+      const incomingPptxState = (safeData.pptxState as PptxProjectionState | null) ?? null;
+      if (pptxStateRef) pptxStateRef.current = incomingPptxState;
+      setPptxState(incomingPptxState);
+    }
     if (safeData.autoduckState !== undefined) {
       const incomingAutoduckState = safeData.autoduckState as AutoduckState;
       autoduckStateRef.current = incomingAutoduckState;
@@ -573,7 +585,7 @@ export function useSyncState(props: UseSyncStateProps) {
     setCurrentPresentation, setCurrentSlideIndex, setCurrentStepIndex, setBackgroundLock,
     setLockedBackgroundValue, setUserSelectedBackground,
     setAppMode, setScriptureState, applyAudioTelemetry, persistState,
-    quizStateRef, setQuizState, setAutoduckState, autoduckStateRef, setVideoState,
+    quizStateRef, setQuizState, pptxStateRef, setPptxState, setAutoduckState, autoduckStateRef, setVideoState,
   ]);
 
   // Use refs for callbacks so event listeners don't re-bind constantly

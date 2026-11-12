@@ -1,5 +1,6 @@
 import type { AudioState, AudioTimelineAction, AudioTimelineState } from './audio';
 import type { LiveAudioBroadcastMessage } from './liveAudio';
+import type { PptxProjectionState, PptxSelectionGuard } from './pptx';
 import type { AppMode, Presentation, ScriptureNavState, VideoState } from './presentation';
 import type { QuizSyncState } from './quiz';
 import type { SeferReaderState } from './scripture';
@@ -36,12 +37,13 @@ export interface SyncStatePayload {
   scriptureState: ScriptureNavState | null;
   audioState: AudioState;
   quizState?: QuizSyncState | null;
+  pptxState?: PptxProjectionState | null;
   stepIndex?: number;
   autoduckState?: AutoduckState;
 }
 
 export type RemoteCommandPayload =
-  | { command: 'SELECT_STEP'; stepIndex: number }
+  | { command: 'SELECT_STEP'; stepIndex: number; pptxTarget?: PptxSelectionGuard }
   | { command: 'SELECT_PRESENTATION_AND_SLIDE'; presentation: Presentation | null; slideIndex: number; direction?: 'forward' | 'backward'; targetVerse?: string }
   | { command: 'TOGGLE_APP_MODE'; mode: AppMode }
   | { command: 'TOGGLE_BG_LOCK'; locked: boolean }

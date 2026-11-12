@@ -3,11 +3,13 @@ import { useUiTranslation } from '../../i18n/useUiTranslation';
 import React, { useEffect, useState, useRef } from 'react';
 import { isImageMedia } from '../../utils/mediaUtils';
 import type { Slide, VideoState } from '../../types/presentation';
+import type { PptxProjectionState } from '../../types/pptx';
 import type { QuizOptionId, QuizSubslide, QuizTimerState } from '../../types/quiz';
 import type { AutoduckState } from '../../types/sync';
 import { AnimatePresence, motion } from 'framer-motion';
 import AutoResizeText from '../shared/AutoResizeText';
 import { QuizPresenterView } from '../quiz/QuizPresenterView';
+import { LazyPptxSlideHost } from '../../features/pptx/LazyPptxSlideHost';
 import { useSmoothVolume } from '../../hooks/useSmoothVolume';
 import { isMediaPlaybackBlockedError } from '../../utils/mediaVolume';
 import { applyNeutralBrandingFallback } from '../../utils/branding';
@@ -32,6 +34,8 @@ interface PresenterScreenProps {
   onPlaybackBlocked?: (blocked: boolean) => void;
   enableDriftCorrection?: boolean;
   serverNow?: () => number;
+  pptxState?: PptxProjectionState | null;
+  requirePptxProjectionState?: boolean;
 }
 
 const PresenterScreen: React.FC<PresenterScreenProps> = ({
@@ -52,6 +56,8 @@ const PresenterScreen: React.FC<PresenterScreenProps> = ({
   onPlaybackBlocked,
   enableDriftCorrection,
   serverNow,
+  pptxState = null,
+  requirePptxProjectionState = false,
 }) => {
   useUiTranslation('presenter');
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -333,10 +339,11 @@ const PresenterScreen: React.FC<PresenterScreenProps> = ({
   const isImageSlide = slide?.lines[0]?.trim() === '[IMAGE]';
   const isVideoSlide = slide?.type === 'media';
   const isQuizSlide = slide?.type === 'quiz' && !!slide.quizData;
+  const isPptxSlide = slide?.type === 'pptx' && !!slide.pptx;
   const isPhotoSlide = isImageSlide;
-  const presenterNavVisible = !(isVideoSlide || isPhotoSlide) || slide?.mediaPresenterNav !== false;
+  const presenterNavVisible = !isPptxSlide && (!(isVideoSlide || isPhotoSlide) || slide?.mediaPresenterNav !== false);
   const isResultsSlide = isQuizSlide && quizSubslides?.[quizCurrentSubslideIndex]?.kind === 'results';
-  const hideLyricsOverlay = isPhotoSlide || isVideoSlide || isQuizSlide;
+  const hideLyricsOverlay = isPhotoSlide || isVideoSlide || isQuizSlide || isPptxSlide;
 
 
   return (
@@ -394,11 +401,21 @@ const PresenterScreen: React.FC<PresenterScreenProps> = ({
         </motion.div>
       </AnimatePresence>
 
-      {!isVideoSlide && !isPhotoSlide && (
+      {!isVideoSlide && !isPhotoSlide && !isPptxSlide && (
         <>
           <div className="absolute inset-0 bg-linear-to-r from-black/80 via-black/50 to-black/22 pointer-events-none" />
           <div className="absolute inset-0 bg-linear-to-t from-black/78 via-black/12 to-black/28 pointer-events-none" />
         </>
+      )}
+
+      {isPptxSlide && slide && (
+        <div className="absolute inset-0 z-10">
+          <LazyPptxSlideHost
+            slide={slide}
+            pptxState={pptxState}
+            requireProjectionState={requirePptxProjectionState}
+          />
+        </div>
       )}
 
       {!slide ? (

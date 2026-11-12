@@ -64,6 +64,7 @@ import {
   initializeSeferDataDir,
   resolveSeferDataDir,
 } from './data-directory.mjs'
+import { createPptxPackageRegistry } from './pptx/package-registry.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const rootDir = path.resolve(__dirname, '..')
@@ -75,6 +76,13 @@ const exampleDataDir = path.join(rootDir, 'examples', 'SeferPrivateData')
 const seferDataDir = resolveSeferDataDir({ rootDir })
 const dataInitialization = initializeSeferDataDir({ dataDir: seferDataDir, exampleDir: exampleDataDir })
 const seferDataPaths = getSeferDataPaths(seferDataDir)
+const pptxModuleDir = process.env.SEFER_PPTX_MODULE_DIR?.trim()
+  ? path.resolve(rootDir, process.env.SEFER_PPTX_MODULE_DIR.trim())
+  : path.join(rootDir, 'modules', 'pptx')
+const pptxRegistry = createPptxPackageRegistry({
+  dataDir: seferDataDir,
+  moduleDir: pptxModuleDir,
+})
 const publicI18nConfig = loadI18nConfig(process.env.SEFER_I18N_CONFIG_PATH?.trim()
   ? path.resolve(rootDir, process.env.SEFER_I18N_CONFIG_PATH.trim()) : seferDataPaths.i18n)
 const presentationSessionStore = createPresentationSessionStore({ filePath: seferDataPaths.presentationSession })
@@ -391,6 +399,7 @@ const walkAssets = (directory, matcher) => {
   const walk = (dir) => {
     if (!fs.existsSync(dir)) return
     for (const file of fs.readdirSync(dir)) {
+      if (dir === directory && file === 'pptx') continue
       const fullPath = path.join(dir, file)
       const stat = fs.statSync(fullPath)
       if (stat.isDirectory()) {
@@ -715,10 +724,15 @@ const reduceRemoteCommandMessage = (message, sourceMeta, beforeSessionReset) => 
   }
 
   const now = Date.now()
+  const candidatePresentations = []
+  if (currentState.presentation) candidatePresentations.push(currentState.presentation)
+  if (isObjectRecord(message.payload?.presentation)) candidatePresentations.push(message.payload.presentation)
+  const { manifestsByPackageId } = pptxRegistry.getManifestMapForPresentationsSync(candidatePresentations)
   const result = reduceProjectionCommand(currentState, message.payload, {
     clientId: message.clientId,
     origin: 'control',
     now,
+    pptxManifests: manifestsByPackageId,
   })
   if (!result.ok) {
     return { ok: false, status: 400, error: result.error }
@@ -1151,6 +1165,28 @@ const handleApi = async (req, res, url) => {
     return true
   }
 
+  if (url.pathname === '/api/pptx/packages' && req.method === 'GET') {
+    const result = await pptxRegistry.listPackages()
+    sendJson(res, 200, result)
+    return true
+  }
+
+  const pptxPkgMatch = url.pathname.match(/^\/api\/pptx\/packages\/([a-f0-9]{64})$/)
+  if (pptxPkgMatch && req.method === 'GET') {
+    const result = await pptxRegistry.verifyPackage(pptxPkgMatch[1])
+    if (!result.ok) {
+      sendJson(res, result.status, { code: result.code, error: result.message })
+      return true
+    }
+    sendJson(res, 200, { available: true, package: result.manifest })
+    return true
+  }
+
+  if (url.pathname.startsWith('/api/pptx/')) {
+    sendJson(res, 404, { error: 'Not found' })
+    return true
+  }
+
   if (url.pathname === '/api/presentations' && req.method === 'GET') {
     try {
       const presentations = readPresentationsCache()
@@ -1168,6 +1204,11 @@ const handleApi = async (req, res, url) => {
       const validation = validatePresentationsPayload(parsed)
       if (!validation.ok) {
         sendJson(res, 400, { error: `Invalid presentations payload: ${formatValidationError(validation)}` })
+        return true
+      }
+      const refCheck = await pptxRegistry.validateCatalogReferences(validation.value)
+      if (!refCheck.ok) {
+        sendJson(res, refCheck.status || 400, { code: refCheck.code, error: refCheck.message })
         return true
       }
       if (!requireCatalogRevision(req, res, readPresentationsCache())) return true
@@ -1236,7 +1277,10 @@ const handleApi = async (req, res, url) => {
   return false
 }
 
-const serveFile = (req, res, filePath) => {
+const serveFile = (req, res, filePath, options = {}) => {
+  if (typeof options.cspHeader === 'string' && options.cspHeader) {
+    res.setHeader('Content-Security-Policy', options.cspHeader)
+  }
   const ext = path.extname(filePath).toLowerCase()
   const contentType = contentTypes[ext] || 'application/octet-stream'
   const requestPath = new URL(req.url || '/', 'http://localhost').pathname
@@ -1296,10 +1340,27 @@ const serveFile = (req, res, filePath) => {
   }
 }
 
-const handleStatic = (req, res, url) => {
-  if (!staticDir) return false
-  const requestedPath = decodeURIComponent(url.pathname)
+const handleStatic = async (req, res, url) => {
+  let requestedPath = url.pathname
+  try {
+    requestedPath = decodeURIComponent(url.pathname)
+  } catch {
+    sendJson(res, 400, { error: 'Malformed URL path' })
+    return true
+  }
   const cleanPath = requestedPath === '/' ? '/audience' : requestedPath
+
+  const pptxResolution = await pptxRegistry.resolveStaticRequest(cleanPath)
+  if (pptxResolution.handled) {
+    if (pptxResolution.status !== 200) {
+      sendJson(res, pptxResolution.status, { code: pptxResolution.code, error: pptxResolution.error })
+      return true
+    }
+    serveFile(req, res, pptxResolution.filePath, { cspHeader: pptxResolution.cspHeader })
+    return true
+  }
+
+  if (!staticDir) return false
   const legalDocument = legalDocuments.get(cleanPath)
   if (legalDocument) {
     serveFile(req, res, legalDocument)
@@ -1398,7 +1459,7 @@ const server = http.createServer(async (req, res) => {
     return
   }
 
-  if (handleStatic(req, res, url)) return
+  if (await handleStatic(req, res, url)) return
 
   sendJson(res, 404, { error: 'Static file not found' })
 })
@@ -1519,6 +1580,8 @@ const retiredSessionId = presentationSessionStore.getRetiredSessionId()
 if (retiredSessionId) void liveKitApi.onPresentationSessionRotated(retiredSessionId)
 
 let wsServer
+
+await pptxRegistry.getModuleAvailability()
 
 server.listen(port, () => {
   readAudioSyncMapsCache()

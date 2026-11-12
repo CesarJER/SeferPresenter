@@ -1,11 +1,18 @@
+import type { PptxPackageManifest } from '../types/pptx';
 import type { Presentation, PresentationStep } from '../types/presentation';
+import { expandPptxSlideSteps } from './pptxNavigation';
 import { generateQuizSubslides } from './quizUtils';
 
-export function generatePresentationSteps(presentation: Presentation): PresentationStep[] {
+export function generatePresentationSteps(
+  presentation: Presentation,
+  pptxManifests?: ReadonlyMap<string, PptxPackageManifest | null>,
+): PresentationStep[] {
   const steps: PresentationStep[] = [];
 
   presentation.slides.forEach((slide, slideIndex) => {
-    if (slide.type === 'quiz' && slide.quizData) {
+    if (slide.type === 'pptx') {
+      steps.push(...expandPptxSlideSteps(slide, slideIndex, pptxManifests));
+    } else if (slide.type === 'quiz' && slide.quizData) {
       const subslides = generateQuizSubslides(slide.quizData);
       subslides.forEach((_, subslideIndex) => {
         steps.push({

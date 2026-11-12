@@ -24,6 +24,7 @@ import { registerScopedServiceWorker } from './utils/pwaUpdate';
 import { isMediaPlaybackBlockedError, resumeManagedMediaAudio } from './utils/mediaVolume';
 
 import type { AppMode, Presentation, ScriptureNavState, VideoState } from './types/presentation';
+import type { PptxProjectionState } from './types/pptx';
 import type { QuizSyncState } from './types/quiz';
 import type { AudioState, AudioTimelineState } from './types/audio';
 import type { AutoduckState } from './types/sync';
@@ -61,6 +62,7 @@ export function AudienceApp() {
   const appModeRef = useRef<AppMode>(appMode);
   const scriptureStateRef = useRef<ScriptureNavState | null>(scriptureState);
   const quizStateRef = useRef<QuizSyncState | null>(null);
+  const pptxStateRef = useRef<PptxProjectionState | null>(null);
   const autoduckStateRef = useRef<AutoduckState>(autoduckState);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioTimelineRef = useRef<HTMLAudioElement | null>(null);
@@ -100,6 +102,7 @@ export function AudienceApp() {
 
   const [quizCurrentSubslideIndex, setQuizCurrentSubslideIndex] = useState(0);
   const [quizState, setQuizState] = useState<QuizSyncState | null>(null);
+  const [pptxState, setPptxState] = useState<PptxProjectionState | null>(null);
   const quizTimer = useQuizTimer({ timerSeconds: 30 }); // Initialized dummy
 
   const activeSlide = currentPresentation && currentSlideIndex >= 0 ? currentPresentation.slides[currentSlideIndex] : null;
@@ -142,6 +145,7 @@ export function AudienceApp() {
     appModeRef,
     scriptureStateRef,
     quizStateRef,
+    pptxStateRef,
     setCurrentPresentation,
     setCurrentSlideIndex,
     setCurrentStepIndex,
@@ -154,6 +158,7 @@ export function AudienceApp() {
     setAudioState,
     setAudioSyncMaps: () => {},
     setQuizState: applyRemoteQuizState,
+    setPptxState,
     autoduckStateRef,
     setAutoduckState,
     onAudioTimelineState: setAudioTimeline,
@@ -287,6 +292,7 @@ export function AudienceApp() {
       scriptureState={quizScriptureState || scriptureState}
       slide={activePresenterSlide}
       videoState={videoState}
+      pptxState={pptxState}
       quizSubslides={quizSubslides}
       quizCurrentSubslideIndex={quizCurrentSubslideIndex}
       quizTimerState={quizTimer.timerState}

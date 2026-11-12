@@ -1,0 +1,545 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import { get as httpGet, type ClientRequest } from 'node:http';
+import { createServer } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import WebSocket from 'ws';
+import type { Presentation } from '../src/types/presentation';
+import type { PptxPackageManifest } from '../src/types/pptx';
+import { generatePresentationSteps } from '../src/utils/navigationUtils';
+import { createSelectStepCommand } from '../src/utils/pptxNavigation';
+import { prepareSyntheticPptxInDataDir } from './helpers/pptxTestFixtures';
+
+type Message = Record<string, unknown>;
+
+interface ControlClient {
+  ws: WebSocket;
+  messages: Message[];
+  welcome: Message;
+}
+
+interface SseStream {
+  events: Message[];
+  ended: boolean;
+  error?: Error;
+}
+
+let child: ChildProcess | null = null;
+const tempDirs: string[] = [];
+const sockets: WebSocket[] = [];
+const streams: ClientRequest[] = [];
+
+const getFreePort = (): Promise<number> =>
+  new Promise((resolve, reject) => {
+    const server = createServer();
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      if (!address || typeof address === 'string') {
+        server.close(() => reject(new Error('Failed to get ephemeral port')));
+        return;
+      }
+      const { port } = address;
+      server.close((err) => (err ? reject(err) : resolve(port)));
+    });
+  });
+
+const startIsolatedServer = async (
+  dataDir: string,
+  extraEnv: Record<string, string> = {},
+): Promise<string> => {
+  const port = await getFreePort();
+  child = spawn(process.execPath, ['server/local-server.mjs'], {
+    cwd: process.cwd(),
+    stdio: 'ignore',
+    windowsHide: true,
+    env: {
+      ...process.env,
+      SEFER_DATA_DIR: dataDir,
+      SEFER_PORT: String(port),
+      SEFER_REQUIRE_AUTH: 'false',
+      SEFER_LIVE_AUDIO_ENABLED: 'false',
+      SEFER_VOICE_SCRIPTURE_ENABLED: 'false',
+      SEFER_SESSION_ACCESS_DEFAULT: 'PUBLIC',
+      ...extraEnv,
+    },
+  });
+
+  const baseUrl = `http://127.0.0.1:${port}`;
+  await vi.waitFor(
+    async () => {
+      expect(child!.exitCode).toBeNull();
+      const health = await fetch(`${baseUrl}/api/health`, { signal: AbortSignal.timeout(400) });
+      expect(health.ok).toBe(true);
+    },
+    { timeout: 6000, interval: 60 },
+  );
+  return baseUrl;
+};
+
+const waitForWs = (client: { messages: Message[] }, predicate: (m: Message) => boolean) =>
+  vi.waitFor(() => {
+    const found = client.messages.find(predicate);
+    expect(found).toBeDefined();
+    return found!;
+  });
+
+const connectControl = async (baseUrl: string): Promise<ControlClient> => {
+  const ws = new WebSocket(`${baseUrl.replace('http:', 'ws:')}/ws?role=control`);
+  sockets.push(ws);
+  const messages: Message[] = [];
+  ws.on('message', (raw) => messages.push(JSON.parse(raw.toString())));
+  await new Promise<void>((resolve, reject) => {
+    ws.once('open', resolve);
+    ws.once('error', reject);
+  });
+  const welcome = await waitForWs({ messages }, (m) => m.type === 'WELCOME');
+  expect(welcome.controlState).toBe('PRINCIPAL');
+  return { ws, messages, welcome };
+};
+
+const postJson = (
+  baseUrl: string,
+  route: string,
+  body: unknown,
+  headers: Record<string, string> = {},
+) =>
+  fetch(`${baseUrl}${route}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(body),
+  });
+
+const sendCommand = (baseUrl: string, control: ControlClient, payload: Message) =>
+  postJson(
+    baseUrl,
+    '/api/command',
+    { type: 'REMOTE_COMMAND', clientId: control.welcome.clientId, payload },
+    { 'X-Sefer-Operator-Credential': String(control.welcome.operatorCredential) },
+  );
+
+const openAudienceSse = async (baseUrl: string): Promise<{ credential: string; stream: SseStream }> => {
+  const accessRes = await postJson(baseUrl, '/api/audience/access/bootstrap', {});
+  expect(accessRes.status).toBe(200);
+  const access = (await accessRes.json()) as { credential: string };
+
+  const ticketRes = await postJson(
+    baseUrl,
+    '/api/audience/sse-ticket',
+    { purpose: 'STATE' },
+    { Authorization: `Bearer ${access.credential}` },
+  );
+  expect(ticketRes.status).toBe(200);
+  const { ticket } = (await ticketRes.json()) as { ticket: string };
+
+  const stream: SseStream = { events: [], ended: false };
+  const req = httpGet(`${baseUrl}/api/audience/events?ticket=${encodeURIComponent(ticket)}`, (res) => {
+    if (res.statusCode !== 200) {
+      stream.error = new Error(`SSE HTTP ${res.statusCode}`);
+    }
+    let buffer = '';
+    res.setEncoding('utf8');
+    res.on('data', (chunk: string) => {
+      buffer += chunk;
+      let idx: number;
+      while ((idx = buffer.indexOf('\n\n')) !== -1) {
+        const frame = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 2);
+        const data = frame
+          .split('\n')
+          .filter((l) => l.startsWith('data: '))
+          .map((l) => l.slice(6))
+          .join('\n');
+        if (!data || data === 'heartbeat') continue;
+        stream.events.push(JSON.parse(data));
+      }
+    });
+    res.on('end', () => {
+      stream.ended = true;
+    });
+    res.on('error', (err) => {
+      stream.error = err;
+    });
+  });
+  req.on('error', (err) => {
+    stream.error = err;
+  });
+  streams.push(req);
+  await vi.waitFor(() => {
+    expect(stream.error).toBeUndefined();
+    expect(stream.events.length).toBeGreaterThanOrEqual(1);
+  });
+  return { credential: access.credential, stream };
+};
+
+afterEach(async () => {
+  for (const s of streams.splice(0, streams.length)) {
+    s.destroy();
+  }
+  for (const ws of sockets.splice(0, sockets.length)) {
+    try {
+      ws.close();
+    } catch {
+      // ignore
+    }
+  }
+  if (child && child.exitCode === null) {
+    const proc = child;
+    child = null;
+    proc.kill('SIGTERM');
+    await new Promise<void>((resolve) => {
+      const t = setTimeout(() => {
+        try {
+          proc.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+        resolve();
+      }, 2500);
+      proc.once('exit', () => {
+        clearTimeout(t);
+        resolve();
+      });
+    });
+  }
+  child = null;
+  for (const dir of tempDirs.splice(0, tempDirs.length)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('P2 HTTP + WebSocket + SSE End-to-End Integration', () => {
+  it('completes Control -> Audience projection with Presenter disconnected, enforces security whitelist, ETag, and late-join recovery', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sefer-p2-e2e-'));
+    tempDirs.push(dataDir);
+
+    const prepared = await prepareSyntheticPptxInDataDir(dataDir, [
+      { title: 'Diapositiva Uno', clickGroups: 1, withImage: true, notesText: 'Solo privado' },
+      { title: 'Diapositiva Dos', clickGroups: 1, notesText: 'Otra nota privada' },
+    ]);
+    const packageId = prepared.packageId;
+    const manifest = prepared.manifest;
+
+    // Create an unapproved leftover file inside the package dir & an unreferenced file in assets
+    const unapprovedPkgFile = path.join(dataDir, 'public', 'pptx', 'packages', packageId, 'secret-note.txt');
+    fs.writeFileSync(unapprovedPkgFile, 'TOP SECRET');
+    const strayAsset = path.join(dataDir, 'public', 'pptx', 'assets', `${'f'.repeat(64)}.png`);
+    fs.writeFileSync(strayAsset, 'not-referenced');
+
+    const baseUrl = await startIsolatedServer(dataDir);
+
+    // 1. Registry endpoints & exclusion from /api/backgrounds & /api/audio
+    const pkgListRes = await fetch(`${baseUrl}/api/pptx/packages`);
+    expect(pkgListRes.status).toBe(200);
+    const pkgList = (await pkgListRes.json()) as {
+      available: boolean;
+      packages: Array<{ packageId: string; pageCount: number; stopCount: number }>;
+    };
+    expect(pkgList.available).toBe(true);
+    expect(pkgList.packages).toHaveLength(1);
+    expect(pkgList.packages[0].packageId).toBe(packageId);
+    expect(pkgList.packages[0].pageCount).toBe(2);
+    expect(pkgList.packages[0].stopCount).toBe(4);
+
+    const pkgGetRes = await fetch(`${baseUrl}/api/pptx/packages/${packageId}`);
+    expect(pkgGetRes.status).toBe(200);
+    const pkgDetail = (await pkgGetRes.json()) as { available: boolean; package: PptxPackageManifest };
+    expect(pkgDetail.available).toBe(true);
+    expect(pkgDetail.package.packageId).toBe(packageId);
+
+    const bgList = (await (await fetch(`${baseUrl}/api/backgrounds`)).json()) as string[];
+    const audioList = (await (await fetch(`${baseUrl}/api/audio`)).json()) as string[];
+    expect(bgList.some((p) => p.includes('pptx'))).toBe(false);
+    expect(audioList.some((p) => p.includes('pptx'))).toBe(false);
+
+    // 2. Static PPTX whitelist & CSP verification
+    const entryRes = await fetch(`${baseUrl}/pptx/packages/${packageId}/${manifest.entryPath}`);
+    expect(entryRes.status).toBe(200);
+    expect(entryRes.headers.get('content-security-policy')).toContain("frame-ancestors 'self'");
+
+    const manifestRes = await fetch(`${baseUrl}/pptx/packages/${packageId}/manifest.json`);
+    expect(manifestRes.status).toBe(200);
+    expect(manifestRes.headers.get('content-security-policy')).toContain("default-src 'none'");
+
+    const imgAssetUrl = manifest.resources.find((r) => r.url.startsWith('/pptx/assets/'))!.url;
+    const assetRes = await fetch(`${baseUrl}${imgAssetUrl}`);
+    expect(assetRes.status).toBe(200);
+    expect(assetRes.headers.get('content-security-policy')).toContain("default-src 'none'");
+
+    expect((await fetch(`${baseUrl}/pptx/packages/${packageId}/secret-note.txt`)).status).toBe(404);
+    expect((await fetch(`${baseUrl}${`/pptx/assets/${'f'.repeat(64)}.png`}`)).status).toBe(404);
+    expect((await fetch(`${baseUrl}/pptx/private/something`)).status).toBe(404);
+
+    // 3. Persistence round-trip with ETag / If-Match & package verification
+    const initialGet = await fetch(`${baseUrl}/api/presentations`);
+    const etag = initialGet.headers.get('etag');
+    expect(etag).toBeTruthy();
+
+    const mixedPresentation: Presentation = {
+      id: 'pres-e2e-1',
+      title: 'Culto con PPTX P2',
+      background: '',
+      mode: 'trilingual',
+      fontScale: 1,
+      slides: [
+        { id: 's-title', label: 'Título', lines: ['Bienvenidos', '-', '-'] },
+        {
+          id: 's-pptx',
+          label: 'PPTX',
+          lines: [],
+          type: 'pptx',
+          pptx: {
+            packageId,
+            range: {
+              first: manifest.stops[0],
+              last: manifest.stops[manifest.stops.length - 1],
+            },
+            excludedStops: [],
+            playback: 'manual',
+            background: { mode: 'none' },
+          },
+        },
+        {
+          id: 's-quiz',
+          label: 'Quiz 1',
+          lines: ['Pregunta', '-', '-'],
+          type: 'quiz',
+          quizData: {
+            question: 'Pregunta de prueba',
+            timerSeconds: 30,
+            randomize: false,
+            multiSelect: false,
+            options: [
+              { id: 'A', text: 'Opción A', isCorrect: true },
+              { id: 'B', text: 'Opción B', isCorrect: false },
+            ],
+          },
+        },
+      ],
+    };
+
+    // Stale If-Match rejected with 412
+    const staleSaveRes = await postJson(
+      baseUrl,
+      '/api/presentations',
+      [mixedPresentation],
+      { 'If-Match': '"stale-etag"' },
+    );
+    expect(staleSaveRes.status).toBe(412);
+
+    // Valid If-Match succeeds
+    const saveRes = await postJson(
+      baseUrl,
+      '/api/presentations',
+      [mixedPresentation],
+      { 'If-Match': etag! },
+    );
+    expect(saveRes.status).toBe(200);
+    expect(await saveRes.json()).toEqual({ success: true });
+
+    const verifyGetRes = await fetch(`${baseUrl}/api/presentations`);
+    expect(verifyGetRes.status).toBe(200);
+    const savedCatalog = (await verifyGetRes.json()) as Presentation[];
+    expect(savedCatalog[0].slides[1].type).toBe('pptx');
+    expect(savedCatalog[0].slides[1].lines).toEqual([]);
+
+    // Nonexistent packageId is rejected on save
+    const badPres = structuredClone(mixedPresentation);
+    badPres.slides[1].pptx!.packageId = 'e'.repeat(64);
+    const newEtag = saveRes.headers.get('etag')!;
+    const badSaveRes = await postJson(baseUrl, '/api/presentations', [badPres], { 'If-Match': newEtag });
+    expect(badSaveRes.status).toBe(400);
+
+    // 4. Control -> Audience (NO Presenter connected!)
+    const control = await connectControl(baseUrl);
+    const audience1 = await openAudienceSse(baseUrl);
+
+    const manifestsMap = new Map<string, PptxPackageManifest>([[packageId, manifest]]);
+    const steps = generatePresentationSteps(mixedPresentation, manifestsMap);
+    expect(steps.map((s) => s.type)).toEqual([
+      'normal',
+      'pptx',
+      'pptx',
+      'pptx',
+      'pptx',
+      'quiz',
+      'quiz',
+      'quiz',
+    ]);
+
+    // Project slide 1 (first PPTX stop)
+    const selectSlideRes = await sendCommand(baseUrl, control, {
+      command: 'SELECT_PRESENTATION_AND_SLIDE',
+      presentation: mixedPresentation,
+      slideIndex: 1,
+      direction: 'forward',
+    });
+    expect(selectSlideRes.status).toBe(200);
+
+    await vi.waitFor(() => {
+      const last = audience1.stream.events[audience1.stream.events.length - 1];
+      const activeSlide = (last?.presentation as { slides?: Array<{ id?: string }> } | undefined)?.slides?.[0];
+      expect(last?.slideIndex).toBe(0);
+      expect(activeSlide?.id).toBe('s-pptx');
+      expect((last?.pptxState as Message)?.stop).toEqual(manifest.stops[0]);
+    });
+    const firstBroadcast = audience1.stream.events[audience1.stream.events.length - 1];
+    const firstPptxState = firstBroadcast.pptxState as {
+      instanceId: string;
+      operationId: string;
+      stop: { pageIndex: number; completedGroups: number };
+    };
+    // Verify no raw HTML or binary leaked inside realtime state
+    const serializedState = JSON.stringify(firstBroadcast);
+    expect(serializedState).not.toContain('<html');
+    expect(serializedState).not.toContain('pp-deck');
+
+    // Step next -> stepIndex 2 (page 0, completedGroups 1)
+    const step2Res = await sendCommand(
+      baseUrl,
+      control,
+      createSelectStepCommand(mixedPresentation, steps, 2) as unknown as Message,
+    );
+    expect(step2Res.status).toBe(200);
+    await vi.waitFor(() => {
+      const last = audience1.stream.events[audience1.stream.events.length - 1];
+      expect((last?.pptxState as Message)?.stop).toEqual(manifest.stops[1]);
+    });
+    const secondPptxState = audience1.stream.events[audience1.stream.events.length - 1]
+      .pptxState as typeof firstPptxState;
+    expect(secondPptxState.instanceId).toBe(firstPptxState.instanceId);
+    expect(secondPptxState.operationId).not.toBe(firstPptxState.operationId);
+
+    // Direct jump -> stepIndex 4 (page 1, completedGroups 1)
+    const step4Res = await sendCommand(
+      baseUrl,
+      control,
+      createSelectStepCommand(mixedPresentation, steps, 4) as unknown as Message,
+    );
+    expect(step4Res.status).toBe(200);
+    await vi.waitFor(() => {
+      const last = audience1.stream.events[audience1.stream.events.length - 1];
+      expect((last?.pptxState as Message)?.stop).toEqual(manifest.stops[3]);
+    });
+
+    // Step backward -> stepIndex 3 (page 1, completedGroups 0)
+    const step3Res = await sendCommand(
+      baseUrl,
+      control,
+      createSelectStepCommand(mixedPresentation, steps, 3) as unknown as Message,
+    );
+    expect(step3Res.status).toBe(200);
+    await vi.waitFor(() => {
+      const last = audience1.stream.events[audience1.stream.events.length - 1];
+      expect((last?.pptxState as Message)?.stop).toEqual(manifest.stops[2]);
+    });
+
+    // Reject stale pptxTarget over HTTP command without changing Audience state
+    const staleCmdRes = await sendCommand(baseUrl, control, {
+      command: 'SELECT_STEP',
+      stepIndex: 2,
+      pptxTarget: {
+        presentationId: mixedPresentation.id,
+        slideId: 's-pptx',
+        packageId,
+        stop: manifest.stops[0], // mismatches step 2
+      },
+    });
+    expect(staleCmdRes.status).toBe(400);
+
+    // Late-joiner Audience 2 recovers exact current stop & instanceId immediately
+    const audience2StateRes = await fetch(`${baseUrl}/api/audience/state`);
+    expect(audience2StateRes.status).toBe(200);
+    const audience2State = (await audience2StateRes.json()) as {
+      slideIndex: number;
+      stepIndex: number;
+      presentation?: { slides?: Array<{ id?: string }> };
+      pptxState: { instanceId: string; stop: { pageIndex: number; completedGroups: number } };
+    };
+    expect(audience2State.slideIndex).toBe(0);
+    expect(audience2State.presentation?.slides?.[0]?.id).toBe('s-pptx');
+    expect(audience2State.pptxState.instanceId).toBe(firstPptxState.instanceId);
+    expect(audience2State.pptxState.stop).toEqual(manifest.stops[2]);
+
+    // Regression: step onto legacy quiz slide clears pptxState
+    const stepQuizRes = await sendCommand(baseUrl, control, {
+      command: 'SELECT_STEP',
+      stepIndex: 5,
+    });
+    expect(stepQuizRes.status).toBe(200);
+    await vi.waitFor(() => {
+      const last = audience1.stream.events[audience1.stream.events.length - 1];
+      const activeSlide = (last?.presentation as { slides?: Array<{ id?: string }> } | undefined)?.slides?.[0];
+      expect(activeSlide?.id).toBe('s-quiz');
+      expect(last?.pptxState).toBeNull();
+    });
+  }, 20000);
+
+  it('degrades gracefully when modules/pptx is absent while keeping core presentations and Audience functional', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sefer-p2-nomod-'));
+    tempDirs.push(dataDir);
+
+    const baseUrl = await startIsolatedServer(dataDir, {
+      SEFER_PPTX_MODULE_DIR: path.join(dataDir, 'nonexistent-pptx-module'),
+    });
+
+    const pkgListRes = await fetch(`${baseUrl}/api/pptx/packages`);
+    expect(pkgListRes.status).toBe(200);
+    const pkgList = (await pkgListRes.json()) as { available: boolean; reason: string; packages: unknown[] };
+    expect(pkgList.available).toBe(false);
+    expect(pkgList.reason).toBe('PPTX_MODULE_UNAVAILABLE');
+    expect(pkgList.packages).toEqual([]);
+
+    // Non-PPTX catalog works normally
+    const initGet = await fetch(`${baseUrl}/api/presentations`);
+    const etag = initGet.headers.get('etag')!;
+    const normalPres: Presentation = {
+      id: 'pres-legacy',
+      title: 'Solo Texto',
+      background: '',
+      mode: 'standard',
+      fontScale: 1,
+      slides: [{ id: 's-1', label: '1', lines: ['Shalom', '-', '-'] }],
+    };
+    const saveNormal = await postJson(baseUrl, '/api/presentations', [normalPres], { 'If-Match': etag });
+    expect(saveNormal.status).toBe(200);
+
+    // PPTX catalog save rejects cleanly (503) without corrupting stored catalog
+    const pptxPres: Presentation = {
+      id: 'pres-pptx',
+      title: 'Con PPTX',
+      background: '',
+      mode: 'standard',
+      fontScale: 1,
+      slides: [
+        {
+          id: 's-p',
+          label: 'P1',
+          lines: [],
+          type: 'pptx',
+          pptx: {
+            packageId: 'a'.repeat(64),
+            range: {
+              first: { pageIndex: 0, completedGroups: 0 },
+              last: { pageIndex: 0, completedGroups: 0 },
+            },
+            excludedStops: [],
+            playback: 'manual',
+            background: { mode: 'none' },
+          },
+        },
+      ],
+    };
+    const savePptx = await postJson(
+      baseUrl,
+      '/api/presentations',
+      [pptxPres],
+      { 'If-Match': saveNormal.headers.get('etag')! },
+    );
+    expect(savePptx.status).toBe(503);
+    const afterGet = (await (await fetch(`${baseUrl}/api/presentations`)).json()) as Presentation[];
+    expect(afterGet).toHaveLength(1);
+    expect(afterGet[0].id).toBe('pres-legacy');
+  }, 15000);
+});

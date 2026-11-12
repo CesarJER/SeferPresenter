@@ -40,6 +40,9 @@ import { validateAudioSyncMaps, validatePresentationList } from './utils/validat
 import { generateQuizSubslides, calcMaxBaseCentipunts } from './utils/quizUtils';
 import { generatePresentationSteps } from './utils/navigationUtils';
 import type { PresentationStep } from './types/presentation';
+import type { PptxProjectionState } from './types/pptx';
+import { usePptxManifests } from './features/pptx/pptxPackagesApi';
+import { buildLocalPptxProjectionState, createSelectStepCommand } from './utils/pptxNavigation';
 
 function App() {
   useUiTranslation('presenter');
@@ -86,14 +89,22 @@ function App() {
   const scriptureStateRef = useRef<ScriptureNavState | null>(scriptureState);
   const slideScriptureStateBeforeManualRef = useRef<ScriptureNavState | null>(null);
   const quizStateRef = useRef<QuizSyncState | null>(null);
+  const [pptxState, setPptxState] = useState<PptxProjectionState | null>(null);
+  const pptxStateRef = useRef<PptxProjectionState | null>(null);
   const autoduckStateRef = useRef<AutoduckState>(autoduckState);
   const clientIdRef = useRef(makeClientId());
   const navigatedSlideIdRef = useRef<string | undefined>(undefined);
   const lastActiveSlideIdRef = useRef<string | undefined>(undefined);
 
+  const manifestsInput = useMemo(
+    () => (currentPresentation ? [...presentations, currentPresentation] : presentations),
+    [presentations, currentPresentation],
+  );
+  const { manifestsByPackageId: pptxManifests } = usePptxManifests(manifestsInput);
+
   const steps = useMemo(() => {
-    return currentPresentation ? generatePresentationSteps(currentPresentation) : [];
-  }, [currentPresentation]);
+    return currentPresentation ? generatePresentationSteps(currentPresentation, pptxManifests) : [];
+  }, [currentPresentation, pptxManifests]);
 
   const [currentStepIndex, setCurrentStepIndex] = useState<number>(0);
   const currentStepIndexRef = useRef(currentStepIndex);
@@ -153,9 +164,30 @@ function App() {
     if (idx < 0 || idx >= steps.length) return;
     setCurrentStepIndex(idx);
 
+    const prevSlideIdx = currentSlideIndexRef.current;
     const step = steps[idx];
-    if (step.slideIndex !== currentSlideIndexRef.current) {
+    if (step.slideIndex !== prevSlideIdx) {
       setCurrentSlideIndex(step.slideIndex);
+    }
+
+    if (step.type === 'pptx') {
+      const nextPptxState = buildLocalPptxProjectionState(
+        pptxStateRef.current,
+        currentPresentationRef.current,
+        prevSlideIdx,
+        step.slideIndex,
+        step.stop,
+      );
+      pptxStateRef.current = nextPptxState;
+      setPptxState(nextPptxState);
+      setAppMode('slides');
+      setVideoState(null);
+      return;
+    }
+
+    if (pptxStateRef.current !== null) {
+      pptxStateRef.current = null;
+      setPptxState(null);
     }
 
     if (step.type === 'normal') {
@@ -303,8 +335,9 @@ function App() {
     appModeRef.current = appMode;
     scriptureStateRef.current = scriptureState;
     quizStateRef.current = activeQuizState;
+    pptxStateRef.current = pptxState;
     autoduckStateRef.current = autoduckState;
-  }, [currentPresentation, currentSlideIndex, currentStepIndex, backgroundLock, lockedBackgroundValue, userSelectedBackground, videoState, audioState, appMode, scriptureState, activeQuizState, autoduckState]);
+  }, [currentPresentation, currentSlideIndex, currentStepIndex, backgroundLock, lockedBackgroundValue, userSelectedBackground, videoState, audioState, appMode, scriptureState, activeQuizState, pptxState, autoduckState]);
 
 
 
@@ -453,11 +486,12 @@ function App() {
     isControlMode, isPresenterMode, onRemoteCommand: handleRemoteCommand, clientIdRef,
     currentPresentationRef, currentSlideIndexRef, currentStepIndexRef, backgroundLockRef,
     lockedBackgroundValueRef, userSelectedBackgroundRef, videoStateRef,
-    audioStateRef, appModeRef, scriptureStateRef, quizStateRef, autoduckStateRef,
+    audioStateRef, appModeRef, scriptureStateRef, quizStateRef, pptxStateRef, autoduckStateRef,
     setCurrentPresentation, setCurrentSlideIndex, setCurrentStepIndex, setBackgroundLock,
     setLockedBackgroundValue, setUserSelectedBackground, setVideoState,
     setAppMode, setScriptureState, setAudioState, setAudioSyncMaps,
     setQuizState: applyRemoteQuizState,
+    setPptxState,
     setAutoduckState,
     onAudioTimelineState: setAudioTimeline,
   });
@@ -551,11 +585,12 @@ function App() {
 
   const handleSelectPresentationAndSlide = useCallback((p: Presentation | null, idx: number, direction: 'forward' | 'backward' = 'forward', targetVerse?: string) => {
     const normalizedPresentation = p ? normalizePresentation(p) : null;
+    const prevSlideIdx = currentSlideIndexRef.current;
     setCurrentPresentation(normalizedPresentation);
     setCurrentSlideIndex(idx);
     setVideoState(null);
 
-    const stepList = normalizedPresentation ? generatePresentationSteps(normalizedPresentation) : [];
+    const stepList = normalizedPresentation ? generatePresentationSteps(normalizedPresentation, pptxManifests) : [];
     let stepIdx = 0;
     if (idx >= 0 && stepList.length > 0) {
       if (targetVerse) {
@@ -577,6 +612,13 @@ function App() {
     const nextAppMode: AppMode = scriptureSlideState ? 'scripture' : 'slides';
     navigatedSlideIdRef.current = slide?.id;
     const nextQuizState = makeInitialQuizState(slide, direction);
+    const resolvedStep = stepIdx >= 0 ? stepList[stepIdx] : undefined;
+    const nextPptxState =
+      slide?.type === 'pptx' && resolvedStep?.type === 'pptx' && resolvedStep.slideIndex === idx
+        ? buildLocalPptxProjectionState(pptxStateRef.current, normalizedPresentation, prevSlideIdx, idx, resolvedStep.stop)
+        : null;
+    pptxStateRef.current = nextPptxState;
+    setPptxState(nextPptxState);
 
     quizStateRef.current = nextQuizState;
     setQuizCurrentSubslideIndex(nextQuizState?.currentSubslideIndex ?? 0);
@@ -596,6 +638,7 @@ function App() {
         lockedBg: lockedBackgroundValueRef.current, userSelectedBg: userSelectedBackgroundRef.current,
         videoState: null, appMode: nextAppMode, scriptureState: scriptureSlideState ?? scriptureStateRef.current,
         quizState: nextQuizState,
+        pptxState: nextPptxState,
         stepIndex: stepIdx >= 0 ? stepIdx : 0,
       });
     } else {
@@ -605,10 +648,11 @@ function App() {
         lockedBg: lockedBackgroundValueRef.current, userSelectedBg: null,
         videoState: null, appMode: nextAppMode, scriptureState: scriptureSlideState ?? scriptureStateRef.current,
         quizState: nextQuizState,
+        pptxState: nextPptxState,
         stepIndex: stepIdx >= 0 ? stepIdx : 0,
       });
     }
-  }, [syncState, buildScriptureSlideState, makeInitialQuizState, resetQuizTimer, backgroundLockRef, lockedBackgroundValueRef, userSelectedBackgroundRef, scriptureStateRef, getFirstStepIndexForSlide]);
+  }, [syncState, buildScriptureSlideState, makeInitialQuizState, resetQuizTimer, backgroundLockRef, lockedBackgroundValueRef, userSelectedBackgroundRef, scriptureStateRef, getFirstStepIndexForSlide, pptxManifests]);
   handleSelectPresentationAndSlideRef.current = handleSelectPresentationAndSlide;
 
   const savePresentations = useCallback(async (updated: Presentation[]) => {
@@ -672,8 +716,10 @@ function App() {
     setVideoState(null);
     setAppMode('slides');
     setScriptureState(null);
+    pptxStateRef.current = null;
+    setPptxState(null);
 
-    syncState({ presentation: null, slideIndex: -1, bgLock: false, lockedBg: null, userSelectedBg: null, videoState: null, appMode: 'slides', scriptureState: null, quizState: null });
+    syncState({ presentation: null, slideIndex: -1, bgLock: false, lockedBg: null, userSelectedBg: null, videoState: null, appMode: 'slides', scriptureState: null, quizState: null, pptxState: null });
     window.history.replaceState(null, '', '/presenter');
   }, [syncState]);
   const handleResetStateRef = useRef<(() => void) | null>(null);
@@ -692,7 +738,7 @@ function App() {
     currentStepIndex,
     onStepIndexChange: (idx) => {
       if (isControlMode) {
-        emitCommand({ command: 'SELECT_STEP', stepIndex: idx });
+        emitCommand(createSelectStepCommand(currentPresentationRef.current, steps, idx));
       } else {
         applyStepIndex(idx);
       }
@@ -894,6 +940,8 @@ function App() {
             quizMaxBaseCentipunts={effectiveMaxBaseCentipunts}
             autoduckState={autoduckState}
             serverNow={serverNow}
+            pptxState={pptxState}
+            requirePptxProjectionState={true}
           />
         </div>
       )}

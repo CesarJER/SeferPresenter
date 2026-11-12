@@ -84,9 +84,13 @@ comandos mediante [projection-state-reducer](../../server/projection-state-reduc
 | GET `/api/public-catalogs/:id/presentations` | Pública | Array público filtrado por tags; 404 catálogo desconocido |
 | GET `/api/public-catalogs/:id/presentations/:presentationId` | Pública | Presentación filtrada; 404 si no pertenece al catálogo |
 | GET `/api/audience-cache-assets` | Pública | Array de rutas absolutas públicas; ignora comentarios y líneas inválidas; [] sin archivo |
+| GET `/api/pptx/packages` | Administrativa | Catálogo validado de paquetes PPTX preparados (`available`, `packages`, `errors`) |
+| GET `/api/pptx/packages/:packageId` | Administrativa | Manifiesto validado de paquete (`404` ausente, `422` inválido, `503` módulo ausente) |
+| GET `/pptx/packages/:packageId/*` | Pública de proyección (whitelist) | Sirve `manifest.json`, `entryPath` (`frame-ancestors 'self'`) y archivos aprobados (`default-src 'none'`) |
+| GET `/pptx/assets/:sha256.:ext` | Pública de proyección (referenciada) | Sirve derivados deduplicados tras verificar referencia válida y SHA-256 (`default-src 'none'`) |
 
 Los catálogos administrativos utilizan [validadores backend](../../server/content-validation.mjs)
-y persistencia de los archivos del operador. El guard ETag compara la revisión
+y persistencia de los archivos del operador; `POST /api/presentations` verifica también las referencias y rangos `type: 'pptx'` contra el registro de paquetes antes de persistir. El guard ETag compara la revisión
 actual: `428` sin If-Match, `412` si es obsoleta; `400` por JSON/schema, `500`
 si no puede persistir. Se aceptan tanto el ETag fuerte original como sus variantes
 con sufijo `-gzip` o `-zstd` que añade Caddy al comprimir; ambas deben corresponder

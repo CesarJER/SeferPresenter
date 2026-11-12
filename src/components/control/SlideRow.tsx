@@ -1,8 +1,11 @@
 import { translate } from '../../i18n/runtime';
 import { useUiTranslation } from '../../i18n/useUiTranslation';
 import React from 'react';
-import { ArrowDown, ArrowUp, BookOpen, ChevronDown, ChevronUp, FileText, HelpCircle, Image as ImageIcon, Languages, Play, ScrollText, Trash2, Video } from 'lucide-react';
+import { AlertTriangle, ArrowDown, ArrowUp, BookOpen, CheckCircle2, ChevronDown, ChevronUp, FileText, HelpCircle, Image as ImageIcon, Languages, Play, Presentation as PresentationIcon, ScrollText, Trash2, Video } from 'lucide-react';
 import type { Presentation, QuizData, Slide, VideoState } from '../../types/presentation';
+import type { PptxPackageManifest } from '../../types/pptx';
+import type { PptxManifestError } from '../../features/pptx/pptxPackagesApi';
+import { checkPptxBlockCompatibility } from '../../utils/pptxValidation';
 import AutoResizeText from '../shared/AutoResizeText';
 import { AutoResizeInput, AutoResizeTextarea } from '../shared/AutoResizeInput';
 import { CustomSearchSelect } from '../shared/CustomSearchSelect';
@@ -66,6 +69,8 @@ interface SlideRowProps {
   handleMoveDown: (idx: number) => void;
   handleDeleteSlide: (idx: number) => void;
   handleChangeSlideType: (idx: number, newType: SlideType) => void;
+  pptxManifests?: ReadonlyMap<string, PptxPackageManifest>;
+  pptxManifestErrors?: ReadonlyMap<string, PptxManifestError>;
 }
 
 const isTitleSlide = (slide: Slide) =>
@@ -105,6 +110,8 @@ const SlideRowComponent: React.FC<SlideRowProps> = ({
   handleMoveDown,
   handleDeleteSlide,
   handleChangeSlideType,
+  pptxManifests,
+  pptxManifestErrors,
 }) => {
   useUiTranslation('control');
   const rangeRootIdx = getScriptureRangeRootIndex(idx);
@@ -206,6 +213,63 @@ const SlideRowComponent: React.FC<SlideRowProps> = ({
                                       }}
                                       onCommit={(payload) => handleUpdateScriptureSlide(idx, payload)}
                                     />
+                                  ) : slide.type === 'pptx' && slide.pptx ? (
+                                    (() => {
+                                      const block = slide.pptx!;
+                                      const manifest = pptxManifests?.get(block.packageId) ?? null;
+                                      const manifestError = pptxManifestErrors?.get(block.packageId);
+                                      const compat = manifest ? checkPptxBlockCompatibility(block, manifest) : null;
+                                      return (
+                                        <div
+                                          data-pptx-row-package={block.packageId}
+                                          className="bg-gray-950/50 border border-gray-800 rounded-lg p-3 space-y-2 shadow-md w-full"
+                                        >
+                                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-800 pb-1.5">
+                                            <div className="flex items-center gap-2">
+                                              <PresentationIcon size={13} className="text-amber-400" />
+                                              <span className="text-[10px] font-bold text-amber-300 uppercase tracking-wider">
+                                                Bloque PPTX (P2 manual)
+                                              </span>
+                                            </div>
+                                            <span
+                                              className="font-mono text-[10px] px-1.5 py-0.5 rounded-sm bg-gray-900 border border-gray-700 text-gray-300"
+                                              title={block.packageId}
+                                            >
+                                              {block.packageId.slice(0, 12)}…
+                                            </span>
+                                          </div>
+                                          <div className="flex flex-wrap items-center gap-2 text-[11px] text-gray-300">
+                                            <span className="px-1.5 py-0.5 rounded-sm bg-gray-900 border border-gray-800">
+                                              Rango: {block.range.first.pageIndex}:{block.range.first.completedGroups} →{' '}
+                                              {block.range.last.pageIndex}:{block.range.last.completedGroups}
+                                            </span>
+                                            <span className="px-1.5 py-0.5 rounded-sm bg-gray-900 border border-gray-800 text-gray-400">
+                                              playback: {block.playback} · fondo: {block.background.mode}
+                                            </span>
+                                          </div>
+                                          {manifestError ? (
+                                            <div className="flex items-center gap-1.5 text-[11px] text-red-300 bg-red-950/30 border border-red-900/50 rounded-sm px-2 py-1">
+                                              <AlertTriangle size={12} className="shrink-0 text-red-400" />
+                                              <span>{manifestError.message}</span>
+                                            </div>
+                                          ) : manifest && compat && !compat.ok ? (
+                                            <div className="flex items-center gap-1.5 text-[11px] text-red-300 bg-red-950/30 border border-red-900/50 rounded-sm px-2 py-1">
+                                              <AlertTriangle size={12} className="shrink-0 text-red-400" />
+                                              <span>{compat.message}</span>
+                                            </div>
+                                          ) : manifest ? (
+                                            <div className="flex items-center gap-1.5 text-[11px] text-emerald-300 bg-emerald-950/20 border border-emerald-900/40 rounded-sm px-2 py-1">
+                                              <CheckCircle2 size={12} className="shrink-0 text-emerald-400" />
+                                              <span>
+                                                Verificado · {manifest.pages.length} diapositivas · {manifest.stops.length} paradas
+                                              </span>
+                                            </div>
+                                          ) : (
+                                            <div className="text-[11px] text-gray-400">Verificando paquete PPTX…</div>
+                                          )}
+                                        </div>
+                                      );
+                                    })()
                                   ) : slide.type === 'media' ? (
                                     /* Video Config Panel */
                                     <div className="bg-gray-950/40 border border-gray-800/80 rounded-lg p-3 space-y-3 shadow-md w-full">
@@ -474,7 +538,7 @@ const SlideRowComponent: React.FC<SlideRowProps> = ({
                                       {/* Slide Content with AutoResizeText */}
                                       <div className="absolute inset-0 p-1 flex items-center justify-center">
                                         {(() => {
-                                          if (slide.type === 'media' || isImage || slide.lines[0]?.trim() === '[MEDIA]') return null;
+                                          if (slide.type === 'media' || slide.type === 'pptx' || isImage || slide.lines[0]?.trim() === '[MEDIA]') return null;
                                           const isFb = slide.lines.length === 3 &&
                                             (slide.lines[1] === '-' || slide.lines[1] === '>-' || slide.lines[1] === '') &&
                                             (slide.lines[2] === '-' || slide.lines[2] === '>-' || slide.lines[2] === '');
@@ -579,7 +643,7 @@ const SlideRowComponent: React.FC<SlideRowProps> = ({
                                     </div>
 
                                     {/* Fila 2: Selector de tipo de diapositiva (solo iconos compactos en gris/activo) */}
-                                    {!isTitle && (
+                                    {!isTitle && slide.type !== 'pptx' && (
                                       <div className="flex flex-col items-center gap-1 mt-1 bg-gray-950/40 border border-gray-800/60 rounded-sm py-1 px-2.5 w-fit">
 
                                         {/* Primera línea */}
