@@ -14,22 +14,49 @@ const participant = (overrides: Partial<LiveAudioParticipant> = {}): LiveAudioPa
   isMuted: true,
   isMicrophoneActive: false,
   microphoneTrackState: 'off',
+  liveAudioConnectionState: 'connected',
   isActiveAudience: true,
   isKicked: false,
   ...overrides,
 });
 
 describe('Live Audio microphone state UI', () => {
-  it('waits for an audio connection before allowing a Control grant', () => {
+  it('offers reconnection with a red disconnected badge before allowing a Control grant', () => {
     const onGrant = vi.fn();
-    const view = render(<LiveAudioParticipantRow participant={participant({ speakerState: 'LISTENER', liveAudioConnectionState: 'reconnectFailed' })} isControlAuthorized onGrant={onGrant} />);
-    const button = screen.getByRole('button', { name: 'Permitir' }) as HTMLButtonElement;
-    expect(button.disabled).toBe(true);
+    const onReconnect = vi.fn();
+    const view = render(<LiveAudioParticipantRow participant={participant({ speakerState: 'LISTENER', liveAudioConnectionState: 'reconnectFailed' })} isControlAuthorized onGrant={onGrant} onReconnect={onReconnect} />);
+    expect(screen.queryByRole('button', { name: 'Permitir' })).toBeNull();
+    const badge = screen.getByTitle('Desconectado');
+    expect(badge.className).toContain('bg-red');
+    expect(badge.querySelector('svg')?.getAttribute('class')).toContain('wifi-off');
+    const button = screen.getByRole('button', { name: 'Reconectar audio' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
     fireEvent.click(button);
+    expect(onReconnect).toHaveBeenCalledExactlyOnceWith('participant-1');
     expect(onGrant).not.toHaveBeenCalled();
-    view.rerender(<LiveAudioParticipantRow participant={participant({ speakerState: 'LISTENER', liveAudioConnectionState: 'connected' })} isControlAuthorized onGrant={onGrant} />);
+    view.rerender(<LiveAudioParticipantRow participant={participant({ speakerState: 'LISTENER', liveAudioConnectionState: 'connected' })} isControlAuthorized onGrant={onGrant} onReconnect={onReconnect} />);
+    expect(screen.queryByRole('button', { name: 'Reconectar audio' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Permitir' }));
     expect(onGrant).toHaveBeenCalledExactlyOnceWith('participant-1');
+  });
+
+  it('disables remote retries while connecting or unauthorized and keeps a granted offline speaker red', () => {
+    const onReconnect = vi.fn();
+    const view = render(<LiveAudioParticipantRow participant={participant({ liveAudioConnectionState: 'connecting' })} isControlAuthorized onReconnect={onReconnect} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Reconectando...' }));
+    expect(onReconnect).not.toHaveBeenCalled();
+    view.rerender(<LiveAudioParticipantRow participant={participant({ liveAudioConnectionState: 'disconnected' })} isControlAuthorized={false} onReconnect={onReconnect} />);
+    expect(screen.getByTitle('Desconectado').className).toContain('bg-red');
+    fireEvent.click(screen.getByRole('button', { name: 'Reconectar audio' }));
+    expect(onReconnect).not.toHaveBeenCalled();
+  });
+
+  it('shows failed audio on a voice selector even when stale microphone telemetry says publishing', () => {
+    render(<LiveAudioParticipantRow participant={participant({ liveAudioConnectionState: 'reconnectFailed', microphoneTrackState: 'publishing' })}
+      isControlAuthorized onSelectVoice={vi.fn()} voiceSelected />);
+    const button = screen.getByRole('button', { name: 'Comandos de voz: Participante' });
+    expect(button.className).toContain('bg-red');
+    expect(button.querySelector('svg')?.getAttribute('class')).toContain('wifi-off');
   });
   it.each([
     ['permission granted without a track', participant(), 'Micrófono apagado'],

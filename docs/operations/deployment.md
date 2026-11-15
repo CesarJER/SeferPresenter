@@ -335,7 +335,9 @@ nueva comienza escuchando y requiere activar el micrófono explícitamente.
 
 La conexión de la aplicación y la de LiveKit se muestran por separado. Control
 solo ofrece conceder palabra cuando el cliente informa de conexión de audio;
-el servidor confirma además la operación en LiveKit. Un error de captura no
+si falta, ofrece «Reconectar audio» por el canal privado hacia una Audience activa
+y admitida. Solicita token nuevo sin recargar el quiz; necesita clientes compatibles.
+El servidor confirma además la concesión de palabra en LiveKit. Un error de captura no
 cierra la escucha. Silenciar cancela también una publicación pendiente, y el
 modo música recrea solamente la pista de micrófono.
 

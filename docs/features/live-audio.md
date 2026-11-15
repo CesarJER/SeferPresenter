@@ -64,6 +64,7 @@ media-master. Presencia WS y conexión LiveKit se muestran por separado.
 | Acción | Resultado |
 | --- | --- |
 | Pedir palabra | Participante en cola; micrófono cerrado hasta grant y acción propia |
+| Reconectar audio | Renueva solo RTC con token nuevo, sin conceder palabra ni abrir micrófono; conserva quiz/chat |
 | Conceder | GRANTED y permiso de publicar; no captura automática |
 | Silenciar | Cierra/silencia pista; conserva grant |
 | Retirar palabra | LISTENER sin publicación |
@@ -138,6 +139,15 @@ revisión. Los documentos/avisos y manifiestos no nominativos del operador se
 explican en [privacidad](../privacy/README.md).
 
 ## Fallos y recuperación
+
+En la fila de cada Audience, una conexión de audio ausente/fallida muestra wifi
+tachado sobre fondo rojo y «Reconectar audio» en lugar de «Permitir». Durante la
+conexión muestra estado naranja y deshabilita el reintento; una vez conectada vuelve
+a ofrecer conceder palabra. El indicador describe RTC, no solo la presencia en WS.
+Un orador desconectado también puede recibir la orden de reconexión. La orden usa
+el canal privado actual y no evita admisión, restricciones ni permisos del navegador.
+Requiere clientes compatibles y un canal social operativo; no garantiza superar
+bloqueos de red, autoplay o pestañas suspendidas.
 
 El cliente limita a ocho reintentos de conexión con espera creciente.
 Expulsión, denegación o fallo administrativo de permisos no se reintentan como

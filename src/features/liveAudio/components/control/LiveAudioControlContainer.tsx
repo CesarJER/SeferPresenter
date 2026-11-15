@@ -146,13 +146,13 @@ export default function LiveAudioControlContainer({ model, onMediaChange }: {
     return { participantId: id, alias: participantAliases[id] || 'Sin nick',
       speakerState: 'GRANTED', isMuted: reported?.isMuted ?? !active, isMicrophoneActive: active,
       microphoneTrackState: reported?.microphoneTrackState ?? (active ? 'published' : 'off'),
-      liveAudioConnectionState: reported?.liveAudioConnectionState,
+      liveAudioConnectionState: remote ? 'connected' : reported?.liveAudioConnectionState,
       isActiveAudience: false, isKicked: false,
       microphoneVolume: participantMicrophoneConfigs[id]?.volume,
       isMusicMode: participantMicrophoneConfigs[id]?.musicMode };
   });
   if (participantId) controllers.unshift({ participantId, alias: operatorNick.trim() || 'Sin nick', speakerState: 'GRANTED',
-    isMuted: isModeratorMuted, isMicrophoneActive, microphoneTrackState, isActiveAudience: false, isKicked: false,
+    isMuted: isModeratorMuted, isMicrophoneActive, microphoneTrackState, liveAudioConnectionState: state, isActiveAudience: false, isKicked: false,
     microphoneVolume, isMusicMode: isModeratorMusicMode });
   const voiceRuntime = VoiceScriptureControl && isControlAuthorized && availability === 'enabled' ? <Suspense fallback={null}>
     <VoiceScriptureControl tracks={voiceTracks} selectedId={selectedVoiceParticipantId} onSelectionChange={() => undefined}

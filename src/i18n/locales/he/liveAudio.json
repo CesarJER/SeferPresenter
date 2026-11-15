@@ -94,6 +94,7 @@
   "LiveAudioParticipantRow.approve": "אישור",
   "LiveAudioParticipantRow.allowMicrophone": "אישור מיקרופון",
   "LiveAudioParticipantRow.allow": "אישור",
+  "LiveAudioParticipantRow.reconnectAudio": "חיבור שמע מחדש",
   "LiveAudioParticipantRow.muteTrack": "השתקת הרצועה",
   "LiveAudioParticipantRow.microphoneClosedOrMuted": "המיקרופון סגור או מושתק",
   "LiveAudioParticipantRow.mute": "השתקה",

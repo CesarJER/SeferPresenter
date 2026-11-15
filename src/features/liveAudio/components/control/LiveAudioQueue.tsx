@@ -8,6 +8,7 @@ interface LiveAudioQueueProps {
   participants: LiveAudioParticipant[];
   isControlAuthorized: boolean;
   onGrant: (id: string) => void;
+  onReconnect?: (id: string) => void;
   onKick: (id: string) => void;
   onRescue?: (id: string) => void;
   onBlock?: (id: string) => void;
@@ -21,6 +22,7 @@ export const LiveAudioQueue: React.FC<LiveAudioQueueProps> = ({
   participants,
   isControlAuthorized,
   onGrant,
+  onReconnect,
   onKick,
   onRescue,
   onBlock,
@@ -48,6 +50,7 @@ export const LiveAudioQueue: React.FC<LiveAudioQueueProps> = ({
             participant={p}
             isControlAuthorized={isControlAuthorized}
             onGrant={onGrant}
+            onReconnect={onReconnect}
             onKick={onKick}
             onRescue={onRescue}
             onBlock={onBlock}

@@ -284,6 +284,7 @@ Otros payloads emitidos por los clientes actuales:
 | ACCESS_REQUEST | alias | Gate Audience → Control; solicitud técnica de admisión viaja aparte |
 | PRIVATE_MESSAGE | text, alias opcional | Audience/gate → inbox de Control |
 | AUDIO_FALLBACK | state ACTIVE/REQUESTED/GRANTED, note | Audience tras reconexión fallida → Control |
+| RECONNECT_AUDIO | presentationSessionId, igual a la sesión vigente | Control autorizado → Audience admitida y activa; nueva conexión RTC sin captura |
 | VISIBLE_ACTIVE_PARTICIPANTS | participants: string[], updatedAt | Control → Audience con permiso de lista |
 | CHAT_RESPONSE | text, senderNick, timestamp | Control → Audience destinataria |
 | CONTROL_ANNOUNCEMENT | text, senderNick, timestamp | Control → otros Controls |
@@ -299,6 +300,16 @@ con defaults locales para options/detail. No hay un schema runtime exhaustivo
 No confundir validación del envelope por servidor con aplicación de cada schema
 descifrado por cliente; no hay replay histórico duradero ni orden total común
 entre estos payloads.
+
+RECONNECT_AUDIO usa PRIVATE_CONTROL_SIGNAL y exige perfil/clave actuales del
+destinatario. Audience descarta órdenes de otra sesión, sin admisión vigente o
+con participación inactiva/restringida. Libera su conexión RTC y solicita un token
+nuevo al endpoint existente, que vuelve a validar admisión y elige la sala vigente.
+No reutiliza la credencial RTC de renovación anterior ni recarga la página; el quiz,
+sus respuestas y el canal social se conservan. La nueva conexión comienza sin palabra
+concedida ni captura. La aceptación del envío no confirma reconexión: Control observa
+los estados técnicos siguientes. Ambos clientes necesitan esta versión; una pestaña
+suspendida, RTC no disponible o un fallo de red pueden impedir la recuperación.
 
 `ALIASES_SYNC` es además un evento local sintetizado por usePrivateControlSignals
 al descifrar los aliases transferidos durante autorización de Control; su forma
