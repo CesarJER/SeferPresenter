@@ -5,7 +5,8 @@ import zlib from 'node:zlib'
 import { ESLint } from 'eslint'
 import js from '@eslint/js'
 import globals from 'globals'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createPptxPackageRegistry } from '../server/pptx/package-registry.mjs'
 import type { PptxPackageManifest } from '../src/types/pptx'
 import {
   PPTX_ENGINE_REVISION,
@@ -1852,6 +1853,135 @@ describe('P1 PPTX Preparer & Manifest Contract', () => {
     })
     expect(brokenRes.status).toBe('ERROR')
     expect(brokenRes.code).toBe('ENGINE_INSTALLATION_INVALID')
+  })
+
+  it('rejects correctly hashed legacy packages in the cache and P2 registry without modifying their bytes', async () => {
+    const dataDir = makeTempDataDir()
+    const source = buildSyntheticPptxBuffer({ slides: [{ title: 'Versioned source' }] })
+    const sourceFile = writeSourcePptx(dataDir, 'versioned.pptx', source)
+    const current = await preparePptxPackage({ dataDir, sourceFile })
+    expect(current.status).toBe('READY')
+    const legacy = structuredClone(current.manifest!) as PptxPackageManifest
+    legacy.preparation.preparerVersion = '1.0.0'
+    const legacyHtml = Buffer.from('<!doctype html><script>globalThis.LEGACY_AUDIT_MARKER=1</script>')
+    legacy.files = [{ path: 'index.html', sha256: sha256Hex(legacyHtml), byteLength: legacyHtml.length }]
+    legacy.packageId = computeManifestPackageId(legacy)
+    expect(validatePptxManifest(legacy).ok).toBe(true)
+    const packagesRoot = path.join(dataDir, 'public', 'pptx', 'packages')
+    const legacyDir = path.join(packagesRoot, legacy.packageId)
+    fs.mkdirSync(legacyDir)
+    fs.writeFileSync(path.join(legacyDir, 'index.html'), legacyHtml)
+    fs.writeFileSync(path.join(legacyDir, 'manifest.json'), canonicalizeJson(legacy))
+    const publicIndexPath = path.join(packagesRoot, 'index.json')
+    const publicIndex = JSON.parse(fs.readFileSync(publicIndexPath, 'utf8'))
+    publicIndex.packages[legacy.packageId] = { packageId: legacy.packageId }
+    fs.writeFileSync(publicIndexPath, canonicalizeJson(publicIndex))
+    const cachePath = path.join(dataDir, 'private', 'pptx-processing', 'index.json')
+    const cache = JSON.parse(fs.readFileSync(cachePath, 'utf8'))
+    cache.entries[current.cacheKey!].packageId = legacy.packageId
+    fs.writeFileSync(cachePath, canonicalizeJson(cache))
+    expect(() => verifyPublishedPptxPackage({ dataDir, packageId: legacy.packageId })).toThrow(/preparer version/)
+    const registry = createPptxPackageRegistry({ dataDir, moduleDir: path.resolve('modules/pptx') })
+    expect((await registry.verifyPackage(legacy.packageId)).ok).toBe(false)
+    expect((await registry.listPackages()).packages.map((pkg) => pkg.packageId)).not.toContain(legacy.packageId)
+    for (const file of ['index.html', 'manifest.json']) {
+      expect((await registry.resolveStaticRequest(`/pptx/packages/${legacy.packageId}/${file}`)).status).toBe(422)
+    }
+    const regenerated = await preparePptxPackage({ dataDir, sourceFile })
+    expect(regenerated.status).toBe('READY')
+    expect(regenerated.reusedCache).toBe(false)
+    expect(regenerated.manifest?.preparation.preparerVersion).toBe(PPTX_PREPARER_VERSION)
+    expect(fs.readFileSync(path.join(legacyDir, 'index.html'))).toEqual(legacyHtml)
+    expect(fs.readFileSync(sourceFile)).toEqual(source)
+  })
+
+  it('publishes in the parent, rolls back a final-index failure, and permits the next preparation', async () => {
+    const dataDir = makeTempDataDir()
+    const firstSource = writeSourcePptx(dataDir, 'first.pptx', buildSyntheticPptxBuffer({ slides: [{ title: 'First' }] }))
+    const secondSource = writeSourcePptx(dataDir, 'second.pptx', buildSyntheticPptxBuffer({ slides: [{ title: 'Second' }] }))
+    const first = await preparePptxPackage({ dataDir, sourceFile: firstSource })
+    expect(first.status).toBe('READY')
+    const processingRoot = path.join(dataDir, 'private', 'pptx-processing')
+    const privateIndexPath = path.join(processingRoot, 'index.json')
+    const publicIndexPath = path.join(dataDir, 'public', 'pptx', 'packages', 'index.json')
+    const beforePrivate = fs.readFileSync(privateIndexPath)
+    const beforePublic = fs.readFileSync(publicIndexPath)
+    const rename = fs.renameSync
+    let failedInParent = false
+    const spy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (String(to) === publicIndexPath && !failedInParent) {
+        failedInParent = true
+        expect(JSON.parse(fs.readFileSync(path.join(processingRoot, '.lock'), 'utf8')).pid).toBe(process.pid)
+        expect(fs.readFileSync(privateIndexPath)).not.toEqual(beforePrivate)
+        throw Object.assign(new Error('Synthetic final-index failure'), { code: 'EACCES' })
+      }
+      rename(from, to)
+    })
+    try {
+      const failed = await preparePptxPackage({ dataDir, sourceFile: secondSource })
+      expect(failed.status).toBe('ERROR')
+      expect(failed.message).toContain('Synthetic final-index failure')
+      expect(failedInParent).toBe(true)
+    } finally {
+      spy.mockRestore()
+    }
+    expect(fs.readFileSync(privateIndexPath)).toEqual(beforePrivate)
+    expect(fs.readFileSync(publicIndexPath)).toEqual(beforePublic)
+    expect(fs.existsSync(path.join(processingRoot, '.lock'))).toBe(false)
+    expect(fs.readdirSync(path.join(processingRoot, 'staging'))).toEqual([])
+    expect(verifyPublishedPptxPackage({ dataDir, packageId: first.packageId }).packageId).toBe(first.packageId)
+    expect((await preparePptxPackage({ dataDir, sourceFile: secondSource })).status).toBe('READY')
+  })
+
+  it('keeps READY and reports deferred staging cleanup when cleanup fails after publication', async () => {
+    const dataDir = makeTempDataDir()
+    const sourceFile = writeSourcePptx(dataDir, 'cleanup.pptx', buildSyntheticPptxBuffer({ slides: [{ title: 'Cleanup' }] }))
+    const stagingRoot = path.join(dataDir, 'private', 'pptx-processing', 'staging')
+    const remove = fs.rmSync
+    const spy = vi.spyOn(fs, 'rmSync').mockImplementation((target, options) => {
+      if (String(target).startsWith(stagingRoot + path.sep)) {
+        throw Object.assign(new Error('Synthetic staging EPERM'), { code: 'EPERM' })
+      }
+      remove(target, options)
+    })
+    try {
+      const result = await preparePptxPackage({ dataDir, sourceFile })
+      expect(result.status).toBe('READY')
+      expect(result.diagnostics).toContainEqual({ code: 'STAGING_CLEANUP_FAILED', severity: 'warning', pageIndex: null })
+      expect(result.manifest?.diagnostics).not.toContainEqual({ code: 'STAGING_CLEANUP_FAILED', severity: 'warning', pageIndex: null })
+      expect(verifyPublishedPptxPackage({ dataDir, packageId: result.packageId })).toEqual(result.manifest)
+      expect(fs.existsSync(path.join(dataDir, 'private', 'pptx-processing', '.lock'))).toBe(false)
+      expect(fs.readdirSync(stagingRoot)).toHaveLength(1)
+    } finally {
+      spy.mockRestore()
+    }
+    expect((await preparePptxPackage({ dataDir, sourceFile })).status).toBe('READY')
+  })
+
+  it('recovers after a worker timeout and serializes concurrent publications with isolated staging', async () => {
+    const dataDir = makeTempDataDir()
+    const firstSource = writeSourcePptx(dataDir, 'one.pptx', buildSyntheticPptxBuffer({ slides: [{ title: 'One' }] }))
+    const secondSource = writeSourcePptx(dataDir, 'two.pptx', buildSyntheticPptxBuffer({ slides: [{ title: 'Two' }] }))
+    const timedOut = await preparePptxPackage({ dataDir, sourceFile: firstSource, profile: { budgets: { timeoutMs: 1 } } })
+    expect(timedOut.code).toBe('BUDGET_TIMEOUT_EXCEEDED')
+    const processingRoot = path.join(dataDir, 'private', 'pptx-processing')
+    expect(fs.existsSync(path.join(processingRoot, '.lock'))).toBe(false)
+    expect(fs.existsSync(path.join(dataDir, 'public', 'pptx', 'packages', 'index.json'))).toBe(false)
+    const results = await Promise.all([
+      preparePptxPackage({ dataDir, sourceFile: firstSource }),
+      preparePptxPackage({ dataDir, sourceFile: secondSource }),
+    ])
+    expect(results.map((result) => result.status)).toEqual(['READY', 'READY'])
+    const index = JSON.parse(fs.readFileSync(path.join(dataDir, 'public', 'pptx', 'packages', 'index.json'), 'utf8'))
+    for (const result of results) {
+      expect(index.packages[result.packageId!]).toBeDefined()
+      expect(verifyPublishedPptxPackage({ dataDir, packageId: result.packageId }).packageId).toBe(result.packageId)
+    }
+    expect(fs.existsSync(path.join(processingRoot, '.lock'))).toBe(false)
+    expect(fs.readdirSync(path.join(processingRoot, 'staging'))).toEqual([])
+    const synchronous = await preparePptxPackage({ dataDir, sourceFile: firstSource, useWorker: false })
+    expect(synchronous.status).toBe('READY')
+    expect(synchronous.reusedCache).toBe(true)
   })
 
   it('passes strict ESLint recommended rules on all modules/pptx/*.mjs files', async () => {

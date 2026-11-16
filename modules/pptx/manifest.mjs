@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 export const PPTX_ENGINE_REVISION = 'c8a96ebef4516e9d483c0bc54c61a3245c15aeb4'
-export const PPTX_PREPARER_VERSION = '1.0.0'
+export const PPTX_PREPARER_VERSION = '1.0.1'
 
 export const DEFAULT_PPTX_BUDGETS = Object.freeze({
   maxInputBytes: 64 * 1024 * 1024,
@@ -770,6 +770,9 @@ export const verifyPublishedPptxPackage = ({ dataDir, packageId }) => {
   const validation = validatePptxManifest(manifest)
   if (!validation.ok) {
     throw new Error(`Invalid PPTX manifest (${packageId}): ${validation.errors.join('; ')}`)
+  }
+  if (manifest.preparation.preparerVersion !== PPTX_PREPARER_VERSION) {
+    throw new Error('Unsupported PPTX preparer version; prepare the original again')
   }
   if (manifest.packageId !== packageId) {
     throw new Error(`Manifest packageId ${manifest.packageId} does not match directory ${packageId}`)

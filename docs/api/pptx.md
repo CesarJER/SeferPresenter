@@ -2,10 +2,12 @@
 
 Fecha: 2026-11-12. Contrato de paquete: versión 1.
 
-Estado: estructuras de integración definidas en [tipos portables](../../src/types/pptx.ts).
-Todavía no están conectadas a Slide, validadores, comandos ni renderizadores.
-El producto actual rechaza `type: 'pptx'`; este documento no anuncia soporte.
-P1/P2 necesitan autorización de alcance antes de implementarse.
+Estado actualizado el 2026-11-28: P1 y la integración P2 manual y silenciosa
+están implementados. Los [tipos portables](../../src/types/pptx.ts) se conectan
+a Slide, validadores, navegación y renderizadores. La aceptación visual y de
+dispositivos reales sigue pendiente; P3/P4 y PDF no están habilitados.
+Las secciones siguientes conservan el contrato objetivo e identifican la
+entrega correspondiente; no todas sus capacidades están disponibles en P2.
 
 La base inspeccionada es `d10f541d7f13855d9e6ab4efb4e8f8b7d6a243f4`.
 P0 concreta el contrato PDF/PPTX v0.5 y su relevo de 2026-11-12. Se conserva
@@ -79,6 +81,20 @@ de su índice. Nunca reemplaza bytes de un paquete aceptado. Un fallo conserva
 el paquete e índice previos; los residuos de staging se limpian solo dentro de
 la raíz del trabajo. Preparar no añade bloques al catálogo. La eliminación de
 paquetes/recursos referenciados es otra operación explícita.
+
+El worker realiza lectura, conversión y render; devuelve los bytes preparados
+sin crear staging, adquirir bloqueos ni publicar. El proceso padre mantiene el
+bloqueo exclusivo, staging, rollback y el compromiso final del índice público.
+El timeout termina solo la conversión; no puede interrumpir la publicación.
+Los fallos de escritura se propagan tras intentar restaurar la versión anterior.
+Si falla la limpieza de staging o la liberación del bloqueo, la operación añade
+un aviso explícito a sus diagnósticos, sin modificar el manifiesto inmutable ni
+convertir una publicación ya comprometida en un supuesto error sin efectos.
+
+El preparador actual es `1.0.1`. Caché y registro de P2 rechazan paquetes de
+otras versiones, incluso con hashes correctos: deben prepararse de nuevo desde
+el original para aplicar el saneamiento vigente. Esto crea otro paquete;
+no modifica ni elimina el anterior y no cambia sus referencias en el catálogo.
 
 ## Paradas, bloque y selección
 
@@ -216,7 +232,7 @@ evitando una carrera entre una selección nueva y una timeline anterior.
 
 ## Módulo opcional, seguridad y aceptación por entrega
 
-P1 será autocontenido en `modules/pptx/`, con package/lockfile propios y
+P1 es autocontenido en `modules/pptx/`, con package/lockfile propios y
 PPTX2HTML consumido desde el archivo upstream de la revisión exacta
 `c8a96ebef4516e9d483c0bc54c61a3245c15aeb4`. El lockfile registra URL y checksum
 reales al instalar; no basta fijar `1.0.0` ni una rama. Distribuir su licencia

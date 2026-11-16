@@ -2312,7 +2312,7 @@ const acquireProcessingLock = async (processingRoot, timeoutMs) => {
   }
 }
 
-const preparePptxPackageInProcess = async ({
+const buildPptxPackage = async ({
   dataDir,
   sourceFile,
   profile = {},
@@ -2376,9 +2376,6 @@ const preparePptxPackageInProcess = async ({
   const publicAssetsRoot = path.join(publicPptxRoot, 'assets')
   const publicPackagesRoot = path.join(publicPptxRoot, 'packages')
   const publicPackagesIndexPath = path.join(publicPackagesRoot, 'index.json')
-
-  let stageJobDir = null
-  let releaseLock = null
 
   try {
     checkBudgets()
@@ -2722,6 +2719,54 @@ const preparePptxPackageInProcess = async ({
       )
     }
 
+    return {
+      status: 'PREPARED', manifest, packageId, sourceSha256, cacheKey, preparationDescriptor,
+      htmlBytes, assets: [...assetBytesBySha.entries()],
+      proposedTiming: timingEval.proposedTiming, rawEngineDiagnostics,
+    }
+  } catch (error) {
+    const code = error instanceof PptxPreparationError ? error.code : 'PREPARATION_FAILED'
+    const pageIndex = error instanceof PptxPreparationError ? error.pageIndex : null
+    return {
+      status: 'ERROR',
+      code,
+      message: error.message,
+      diagnostics: [makeDiagnostic(code, 'error', pageIndex)],
+      manifest: null,
+      packageId: null,
+      cacheKey: null,
+      reusedCache: false,
+    }
+  }
+}
+
+const publishPptxPackage = async ({ dataDir, profile, prepared }) => {
+  const { manifest, packageId, sourceSha256, cacheKey, preparationDescriptor, htmlBytes,
+    proposedTiming, rawEngineDiagnostics } = prepared
+  const assetBytesBySha = new Map(prepared.assets)
+  const budgets = normalizePreparationProfile(profile).budgets
+  const resolvedDataDir = path.resolve(dataDir)
+  const processingRoot = path.join(resolvedDataDir, 'private', 'pptx-processing')
+  const stagingRoot = path.join(processingRoot, 'staging')
+  const reportsRoot = path.join(processingRoot, 'reports')
+  const processingIndexPath = path.join(processingRoot, 'index.json')
+  const publicPptxRoot = path.join(resolvedDataDir, 'public', 'pptx')
+  const publicAssetsRoot = path.join(publicPptxRoot, 'assets')
+  const publicPackagesRoot = path.join(publicPptxRoot, 'packages')
+  const publicPackagesIndexPath = path.join(publicPackagesRoot, 'index.json')
+
+  let stageJobDir = null
+  let releaseLock = null
+  let response
+  try {
+    for (const [target, code] of [
+      [stagingRoot, 'STAGING_SYMLINK_FORBIDDEN'],
+      [reportsRoot, 'STAGING_SYMLINK_FORBIDDEN'],
+      [processingIndexPath, 'INDEX_SYMLINK_FORBIDDEN'],
+      [publicAssetsRoot, 'PUBLIC_SYMLINK_FORBIDDEN'],
+      [publicPackagesRoot, 'PUBLIC_SYMLINK_FORBIDDEN'],
+      [publicPackagesIndexPath, 'INDEX_SYMLINK_FORBIDDEN'],
+    ]) assertNoSymlinkChain(resolvedDataDir, target, code)
     fs.mkdirSync(stagingRoot, { recursive: true })
     fs.mkdirSync(reportsRoot, { recursive: true })
     fs.mkdirSync(publicAssetsRoot, { recursive: true })
@@ -2743,7 +2788,7 @@ const preparePptxPackageInProcess = async ({
             dataDir: resolvedDataDir,
             packageId,
           })
-          return {
+          return (response = {
             status: 'READY',
             code: null,
             diagnostics: verifiedManifest.diagnostics,
@@ -2751,7 +2796,7 @@ const preparePptxPackageInProcess = async ({
             packageId: verifiedManifest.packageId,
             cacheKey,
             reusedCache: true,
-          }
+          })
         } catch {
           // Proceed with fresh promotion.
         }
@@ -2856,7 +2901,7 @@ const preparePptxPackageInProcess = async ({
         packageId,
         sourceSha256,
         preparation: preparationDescriptor,
-        proposedTiming: timingEval.proposedTiming,
+        proposedTiming,
         diagnostics: manifest.diagnostics,
         engineDiagnostics: rawEngineDiagnostics,
       })
@@ -2886,7 +2931,7 @@ const preparePptxPackageInProcess = async ({
       throw commitError
     }
 
-    return {
+    return (response = {
       status: 'READY',
       code: null,
       diagnostics: manifest.diagnostics,
@@ -2894,11 +2939,11 @@ const preparePptxPackageInProcess = async ({
       packageId,
       cacheKey,
       reusedCache: false,
-    }
+    })
   } catch (error) {
     const code = error instanceof PptxPreparationError ? error.code : 'PREPARATION_FAILED'
     const pageIndex = error instanceof PptxPreparationError ? error.pageIndex : null
-    return {
+    return (response = {
       status: 'ERROR',
       code,
       message: error.message,
@@ -2907,11 +2952,19 @@ const preparePptxPackageInProcess = async ({
       packageId: null,
       cacheKey: null,
       reusedCache: false,
-    }
+    })
   } finally {
-    if (releaseLock) releaseLock()
-    if (stageJobDir && fs.existsSync(stageJobDir)) {
-      fs.rmSync(stageJobDir, { recursive: true, force: true })
+    try {
+      if (releaseLock) releaseLock()
+    } catch {
+      response.diagnostics = [...response.diagnostics, makeDiagnostic('LOCK_CLEANUP_FAILED', 'warning')]
+    }
+    try {
+      if (stageJobDir && fs.existsSync(stageJobDir)) {
+        fs.rmSync(stageJobDir, { recursive: true, force: true })
+      }
+    } catch {
+      response.diagnostics = [...response.diagnostics, makeDiagnostic('STAGING_CLEANUP_FAILED', 'warning')]
     }
   }
 }
@@ -2948,6 +3001,7 @@ const runInBoundedWorker = ({ dataDir, sourceFile, profile, moduleRoot, budgets 
     }
 
     worker.on('message', (msg) => {
+      if (timedOut) return
       if (msg && msg.ok) {
         finish(msg.result)
       } else {
@@ -3064,21 +3118,17 @@ export const preparePptxPackage = async ({
     }
   }
 
-  if (useWorker !== false && isMainThread) {
-    return runInBoundedWorker({
-      dataDir,
-      sourceFile,
-      profile,
-      moduleRoot,
-      budgets: normalizedProfile.budgets,
+  const prepared = useWorker !== false && isMainThread
+    ? await runInBoundedWorker({
+      dataDir, sourceFile, profile, moduleRoot, budgets: normalizedProfile.budgets,
     })
-  }
-
-  return preparePptxPackageInProcess({ dataDir, sourceFile, profile, moduleRoot })
+    : await buildPptxPackage({ dataDir, sourceFile, profile, moduleRoot })
+  if (prepared.status !== 'PREPARED') return prepared
+  return publishPptxPackage({ dataDir, profile, prepared })
 }
 
 if (!isMainThread && workerData && workerData.kind === 'pptx-prepare-worker') {
-  preparePptxPackageInProcess({
+  buildPptxPackage({
     dataDir: workerData.dataDir,
     sourceFile: workerData.sourceFile,
     profile: workerData.profile,

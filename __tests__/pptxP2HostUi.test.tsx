@@ -8,6 +8,7 @@ import PptxSlideHost from '../src/features/pptx/PptxSlideHost';
 import SlideVisualizer from '../src/components/shared/SlideVisualizer';
 import { PresentationEditor } from '../src/components/control/PresentationEditor';
 import type { PptxPackageCatalogResult, PptxPackageSummary } from '../src/features/pptx/pptxPackagesApi';
+import { computeManifestPackageId, PPTX_PREPARER_VERSION, sha256Hex, validatePptxManifest } from '../modules/pptx/manifest.mjs';
 
 if (typeof globalThis.ResizeObserver === 'undefined') {
   globalThis.ResizeObserver = class ResizeObserver {
@@ -17,18 +18,18 @@ if (typeof globalThis.ResizeObserver === 'undefined') {
   };
 }
 
-const PKG_ID = 'c'.repeat(64);
 const ENGINE_REV = 'c8a96ebef4516e9d483c0bc54c61a3245c15aeb4';
 
-const makeManifest = (): PptxPackageManifest => ({
+const makeManifest = (): PptxPackageManifest => {
+  const manifest: PptxPackageManifest = {
   schemaVersion: 1,
-  packageId: PKG_ID,
+  packageId: '',
   sourceSha256: 'd'.repeat(64),
   entryPath: 'index.html',
-  viewport: { width: 1280, height: 720 },
+  viewport: { widthPx: 1280, heightPx: 720 },
   pages: [
-    { pageIndex: 0, slideId: 'slide-1', slideNumber: 1, title: 'Uno', groupCount: 1, hidden: false },
-    { pageIndex: 1, slideId: 'slide-2', slideNumber: 2, title: 'Dos', groupCount: 1, hidden: false },
+    { pageIndex: 0, nativeGroupCount: 1 },
+    { pageIndex: 1, nativeGroupCount: 1 },
   ],
   stops: [
     { pageIndex: 0, completedGroups: 0 },
@@ -37,17 +38,21 @@ const makeManifest = (): PptxPackageManifest => ({
     { pageIndex: 1, completedGroups: 1 },
   ],
   resources: [],
-  files: [{ path: 'index.html', sha256: 'e'.repeat(64), bytes: 100 }],
-  capabilities: { manual: true, timed: false, transitions: false, nativeAudio: false },
-  diagnostics: { warnings: [] },
+  files: [{ path: 'index.html', sha256: sha256Hex('fixture'), byteLength: 7 }],
+  capabilities: { manual: true, timed: false, pause: 'after-motion', recovery: 'stable-exact-intermediate-limited' },
+  diagnostics: [],
+  timing: null,
+  audio: [],
   preparation: {
-    preparerVersion: 1,
+    preparerVersion: PPTX_PREPARER_VERSION,
     engineRevision: ENGINE_REV,
     profileSha256: 'f'.repeat(64),
-    cacheKey: '1'.repeat(64),
-    preparedAt: '2026-11-10T12:00:00.000Z',
   },
-});
+  };
+  manifest.packageId = computeManifestPackageId(manifest);
+  return manifest;
+};
+const PKG_ID = makeManifest().packageId;
 
 const makePptxSlide = (): Slide => ({
   id: 'slide-pptx-ui',
@@ -72,6 +77,9 @@ afterEach(() => {
 });
 
 describe('P2 PptxSlideHost, SlideVisualizer, and minimal Editor UI', () => {
+  it('uses a UI fixture that satisfies the real manifest contract', () => {
+    expect(validatePptxManifest(makeManifest())).toEqual({ ok: true, errors: [] });
+  });
   it('hardens passive iframe runtime, calls seek(pageIndex, completedGroups) without reload, and mutes native media', async () => {
     const manifest = makeManifest();
     const fetchMock = vi.fn().mockResolvedValue(
