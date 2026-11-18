@@ -2,10 +2,11 @@
 
 Fecha: 2026-11-12. Contrato de paquete: versión 1.
 
-Estado actualizado el 2026-11-28: P1 y la integración P2 manual y silenciosa
+Estado actualizado el 2026-11-28: P1, la integración P2 manual y silenciosa y
+la autoría P3 de rangos, exclusiones y división
 están implementados. Los [tipos portables](../../src/types/pptx.ts) se conectan
 a Slide, validadores, navegación y renderizadores. La aceptación visual y de
-dispositivos reales sigue pendiente; P3/P4 y PDF no están habilitados.
+dispositivos reales sigue pendiente; P4 y PDF no están habilitados.
 Las secciones siguientes conservan el contrato objetivo e identifican la
 entrega correspondiente; no todas sus capacidades están disponibles en P2.
 
@@ -13,6 +14,37 @@ La base inspeccionada es `d10f541d7f13855d9e6ab4efb4e8f8b7d6a243f4`.
 P0 concreta el contrato PDF/PPTX v0.5 y su relevo de 2026-11-12. Se conserva
 su historia privada. PPTX tiene prioridad; PDF queda aplazado. Las demos
 permanecen detenidas y su evidencia no equivale a aceptación del producto.
+
+## Autoría P3 y guardado
+
+El editor de cada bloque permite elegir extremos inclusivos mediante las paradas
+del manifiesto. Las etiquetas muestran página desde 1 y número de grupos nativos
+completados desde 0. Los extremos permanecen incluidos; cambiar el rango elimina
+sus exclusiones exteriores y las que se convierten en extremos.
+
+La previsualización se abre bajo demanda, es local y muda, y no emite comandos
+de sesión. Su barra anterior/siguiente/salto permanece accesible sobre el visor;
+el teclado de ese editor no propaga navegación a la proyección. El selector de
+página para editar permite restaurar incluso páginas completamente excluidas.
+Excluir una parada quita solo ese destino: el siguiente seek conserva su
+`completedGroups` original y reconstruye el estado visual acumulado.
+
+«Dividir antes de esta parada» conserva el ID del bloque izquierdo y crea un ID
+nuevo para el derecho. Ambos referencian el mismo paquete, sin reconversión. La
+concatenación de sus destinos coincide con la del bloque original. Si hay paradas
+excluidas justo antes del corte, el izquierdo termina en la última parada incluida:
+queda un hueco nativo explícito y no se reintroducen destinos excluidos.
+
+Los bloques vecinos compatibles conservan instancia y nodo iframe cuando sus
+extremos son consecutivos en `manifest.stops`, también al volver atrás. Un hueco,
+solapamiento o bloque de otro tipo intermedio inicia otra instancia; los saltos
+dentro de un bloque conservan instancia y buscan la coordenada nativa solicitada.
+El manifiesto se carga por paquete, sin recargarlo por cada cambio de rango.
+
+La autoría actualiza el borrador existente. Guardar usa el recorrido actual del
+catálogo, ETag e `If-Match`; un conflicto 412 no se reintenta sobrescribiendo.
+No se crea otra API de guardado. Los paquetes preparados permanecen inmutables.
+El modo temporizado y ambos roles de audio siguen pendientes de P4.
 
 ## Paquete inmutable
 
@@ -111,7 +143,7 @@ identificar las fronteras estables tras cada cadena automática. Una página sin
 grupos tiene la parada `{ pageIndex, completedGroups: 0 }`. No publicar un paquete
 manual si no se puede construir su recorrido estable de forma determinista.
 
-`PptxBlockData` será `Slide.pptx` cuando P2 añada `type: 'pptx'`. Los campos
+`PptxBlockData` es `Slide.pptx` para `type: 'pptx'`. Los campos
 comunes `id`, `label`, `lines` y `background` siguen el contrato de Slide;
 `lines: []` evita contenido textual ficticio. No usar `mediaSrc` para un HTML.
 
@@ -119,7 +151,7 @@ comunes `id`, `label`, `lines` y `background` siguen el contrato de Slide;
 | --- | --- |
 | `packageId` | Paquete exacto del registro, íntegro y de versión soportada. |
 | `range.first`, `range.last` | Paradas presentes; extremos inclusivos en el orden de `manifest.stops`, primero ≤ último. |
-| `excludedStops` | Paradas únicas del interior del rango. No excluir extremos ni alterar el modelo nativo. P2 escribe `[]`; su edición corresponde a P3. |
+| `excludedStops` | Paradas nativas únicas del interior del rango, editables en P3. No excluir extremos ni alterar el modelo nativo. Cliente y servidor rechazan duplicados, destinos inexistentes y exclusiones fuera del rango. |
 | `playback` | `manual` exige capacidad manual. `timed` exige mapa completo y aceptación explícita del operador para esta versión del paquete. P2 ofrece solo manual. |
 | `background` | `none`, `independent` o `linked` con una ocurrencia de fondo válida. P2 ofrece `none` y preview muda; el transporte de audio corresponde a P4. |
 
@@ -193,7 +225,7 @@ Salir del ámbito detiene su fondo vinculado sin restaurar una pista anterior.
 
 ## Estado de sesión y transporte
 
-P2 añadirá `pptxState: PptxProjectionState | null` al estado de proyección y su
+P2 añade `pptxState: PptxProjectionState | null` al estado de proyección y su
 recorte Audience. `instanceId` lo genera el servidor al entrar en un ámbito PPTX;
 se conserva entre rangos consecutivos compatibles del mismo paquete y políticas.
 Una salida, hueco, cambio de paquete/políticas o sesión crea otro ámbito.

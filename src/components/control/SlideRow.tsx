@@ -3,7 +3,8 @@ import { useUiTranslation } from '../../i18n/useUiTranslation';
 import React from 'react';
 import { AlertTriangle, ArrowDown, ArrowUp, BookOpen, CheckCircle2, ChevronDown, ChevronUp, FileText, HelpCircle, Image as ImageIcon, Languages, Play, Presentation as PresentationIcon, ScrollText, Trash2, Video } from 'lucide-react';
 import type { Presentation, QuizData, Slide, VideoState } from '../../types/presentation';
-import type { PptxPackageManifest } from '../../types/pptx';
+import type { PptxBlockData, PptxPackageManifest, PptxStop } from '../../types/pptx';
+import { PptxBlockEditor } from '../../features/pptx/PptxBlockEditor';
 import type { PptxManifestError } from '../../features/pptx/pptxPackagesApi';
 import { checkPptxBlockCompatibility } from '../../utils/pptxValidation';
 import AutoResizeText from '../shared/AutoResizeText';
@@ -71,6 +72,8 @@ interface SlideRowProps {
   handleChangeSlideType: (idx: number, newType: SlideType) => void;
   pptxManifests?: ReadonlyMap<string, PptxPackageManifest>;
   pptxManifestErrors?: ReadonlyMap<string, PptxManifestError>;
+  onPptxChange?: (block: PptxBlockData) => void;
+  onPptxSplit?: (stop: PptxStop) => void;
 }
 
 const isTitleSlide = (slide: Slide) =>
@@ -112,6 +115,8 @@ const SlideRowComponent: React.FC<SlideRowProps> = ({
   handleChangeSlideType,
   pptxManifests,
   pptxManifestErrors,
+  onPptxChange,
+  onPptxSplit,
 }) => {
   useUiTranslation('control');
   const rangeRootIdx = getScriptureRangeRootIndex(idx);
@@ -228,7 +233,7 @@ const SlideRowComponent: React.FC<SlideRowProps> = ({
                                             <div className="flex items-center gap-2">
                                               <PresentationIcon size={13} className="text-amber-400" />
                                               <span className="text-[10px] font-bold text-amber-300 uppercase tracking-wider">
-                                                Bloque PPTX (P2 manual)
+                                                Bloque PPTX (manual)
                                               </span>
                                             </div>
                                             <span
@@ -247,6 +252,9 @@ const SlideRowComponent: React.FC<SlideRowProps> = ({
                                               playback: {block.playback} · fondo: {block.background.mode}
                                             </span>
                                           </div>
+                                          {manifest && compat?.ok && !manifestError && onPptxChange && onPptxSplit && (
+                                            <PptxBlockEditor slide={slide} manifest={manifest} onChange={onPptxChange} onSplit={onPptxSplit} />
+                                          )}
                                           {manifestError ? (
                                             <div className="flex items-center gap-1.5 text-[11px] text-red-300 bg-red-950/30 border border-red-900/50 rounded-sm px-2 py-1">
                                               <AlertTriangle size={12} className="shrink-0 text-red-400" />

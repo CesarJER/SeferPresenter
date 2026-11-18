@@ -5,6 +5,7 @@ import type { PptxPackageManifest, PptxProjectionState, PptxStop } from '../../t
 import {
   checkPptxBlockCompatibility,
   isPptxStopInRange,
+  isSamePptxStop,
   validatePptxBlockDataValue,
   validatePptxProjectionStateValue,
 } from '../../utils/pptxValidation';
@@ -108,11 +109,6 @@ const PptxSlideHost: React.FC<PptxSlideHostProps> = ({
 
   const validBlock = blockValidation.ok ? slide.pptx! : null;
   const packageId = validBlock?.packageId ?? null;
-  const blockKey = validBlock
-    ? `${validBlock.packageId}:${validBlock.range.first.pageIndex}:${validBlock.range.first.completedGroups}:${validBlock.range.last.pageIndex}:${validBlock.range.last.completedGroups}:${validBlock.playback}:${validBlock.background.mode}`
-    : '';
-  const validBlockRef = useRef(validBlock);
-  validBlockRef.current = validBlock;
   const pptxStateErrors = useMemo(() => {
     if (pptxState === null || pptxState === undefined) return [] as string[];
     const errors: string[] = [];
@@ -145,7 +141,7 @@ const PptxSlideHost: React.FC<PptxSlideHostProps> = ({
         };
       }
       if (pptxState.slideId === slide.id && pptxState.packageId === validBlock.packageId) {
-        if (!isPptxStopInRange(pptxState.stop, validBlock.range)) {
+        if (!isPptxStopInRange(pptxState.stop, validBlock.range) || validBlock.excludedStops.some((s) => isSamePptxStop(s, pptxState.stop))) {
           return {
             failure: {
               status: 'incompatible',
@@ -191,8 +187,13 @@ const PptxSlideHost: React.FC<PptxSlideHostProps> = ({
   const iframeInstanceKey = packageId ? `${packageId}:${effectiveInstanceId}` : '';
 
   useEffect(() => {
-    const activeBlock = validBlockRef.current;
-    if (!packageId || !activeBlock || hasStateFailure) {
+    lastAppliedStopKeyRef.current = null;
+    setRuntimeFailure(null);
+    setIframeLoadedKey(null);
+  }, [iframeInstanceKey]);
+
+  useEffect(() => {
+    if (!packageId || hasStateFailure) {
       lastAppliedStopKeyRef.current = null;
       setManifest(null);
       setManifestError(null);
@@ -231,17 +232,6 @@ const PptxSlideHost: React.FC<PptxSlideHostProps> = ({
           return;
         }
 
-        const compat = checkPptxBlockCompatibility(activeBlock, result.manifest);
-        if (!compat.ok) {
-          setManifest(null);
-          setManifestError({
-            status: 'incompatible',
-            title: 'Paquete PPTX incompatible',
-            detail: compat.message || 'El bloque PPTX no es compatible con el manifiesto',
-          });
-          return;
-        }
-
         setManifest(result.manifest);
         setManifestError(null);
       })
@@ -258,7 +248,7 @@ const PptxSlideHost: React.FC<PptxSlideHostProps> = ({
     return () => {
       controller.abort();
     };
-  }, [packageId, blockKey, hasStateFailure]);
+  }, [packageId, hasStateFailure]);
 
   const applyStopToIframe = useCallback(
     (iframe: HTMLIFrameElement, stop: PptxStop) => {
@@ -346,6 +336,10 @@ const PptxSlideHost: React.FC<PptxSlideHostProps> = ({
 
   const activeFailure: HostFailureState | null = useMemo(() => {
     if (stateCheck.failure) return stateCheck.failure;
+    if (manifest && validBlock) {
+      const compat = checkPptxBlockCompatibility(validBlock, manifest);
+      if (!compat.ok) return { status: 'incompatible', title: 'Paquete PPTX incompatible', detail: compat.message || 'Rango inválido' };
+    }
     if (manifestError) return manifestError;
     if (runtimeFailure) return runtimeFailure;
     if (manifest && requireProjectionState && !stateCheck.resolvedStop) {
@@ -371,7 +365,7 @@ const PptxSlideHost: React.FC<PptxSlideHostProps> = ({
       };
     }
     return null;
-  }, [stateCheck.failure, stateCheck.resolvedStop, manifestError, runtimeFailure, requireProjectionState, manifest]);
+  }, [stateCheck.failure, stateCheck.resolvedStop, manifestError, runtimeFailure, requireProjectionState, manifest, validBlock]);
 
   const isFrameReady = Boolean(
     !activeFailure &&

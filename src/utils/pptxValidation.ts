@@ -103,12 +103,22 @@ export const validatePptxBlockDataValue = (value: unknown, path: string, errors:
   if (!Array.isArray(value.excludedStops)) {
     errors.push(`${path}.excludedStops must be an array`);
   } else {
+    const seen = new Set<string>();
+    if (value.excludedStops.length > PPTX_STOP_LIMIT) errors.push(`${path}.excludedStops exceeds limit`);
     value.excludedStops.forEach((stop, index) => {
-      validatePptxStopValue(stop, `${path}.excludedStops[${index}]`, errors);
+      if (!validatePptxStopValue(stop, `${path}.excludedStops[${index}]`, errors)) return;
+      const key = `${stop.pageIndex}:${stop.completedGroups}`;
+      if (seen.has(key)) errors.push(`${path}.excludedStops contains duplicates`);
+      seen.add(key);
+      if (isPlainObject(value.range)) {
+        const rangeErrors: string[] = [];
+        if (validatePptxStopValue(value.range.first, 'first', rangeErrors) &&
+            validatePptxStopValue(value.range.last, 'last', rangeErrors) &&
+            (comparePptxStops(stop, value.range.first) <= 0 || comparePptxStops(stop, value.range.last) >= 0)) {
+          errors.push(`${path}.excludedStops must be strictly inside the range`);
+        }
+      }
     });
-    if (value.excludedStops.length > 0) {
-      errors.push(`${path}.excludedStops must be empty in P2 manual mode`);
-    }
   }
 
   if (value.playback !== 'manual') {
@@ -204,6 +214,10 @@ export const checkPptxBlockCompatibility = (
   block: PptxBlockData,
   manifest: PptxPackageManifest | null | undefined,
 ): { ok: boolean; code?: string; message?: string } => {
+  const errors: string[] = [];
+  if (!validatePptxBlockDataValue(block, 'pptx', errors)) {
+    return { ok: false, code: 'PPTX_BLOCK_INVALID', message: errors[0] };
+  }
   if (!manifest) {
     return {
       ok: false,
@@ -240,6 +254,10 @@ export const checkPptxBlockCompatibility = (
       code: 'PPTX_RANGE_OUT_OF_BOUNDS',
       message: `PPTX block range for ${block.packageId} does not match package stops`,
     };
+  }
+  const nativeStops = new Set(manifest.stops.slice(firstIdx + 1, lastIdx).map((stop) => `${stop.pageIndex}:${stop.completedGroups}`));
+  if (block.excludedStops.some((stop) => !nativeStops.has(`${stop.pageIndex}:${stop.completedGroups}`))) {
+    return { ok: false, code: 'PPTX_EXCLUSION_OUT_OF_BOUNDS', message: 'Excluded stop is not a native stop inside the range' };
   }
   return { ok: true };
 };

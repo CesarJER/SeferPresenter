@@ -91,6 +91,7 @@ describe('P2 PptxSlideHost, SlideVisualizer, and minimal Editor UI', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const slide = makePptxSlide();
+    slide.pptx!.range.last = { pageIndex: 1, completedGroups: 0 };
     const state1: PptxProjectionState = {
       instanceId: 'inst-ui-1',
       operationId: 'op-1',
@@ -156,7 +157,7 @@ describe('P2 PptxSlideHost, SlideVisualizer, and minimal Editor UI', () => {
     const state2: PptxProjectionState = {
       ...state1,
       operationId: 'op-2',
-      stop: { pageIndex: 1, completedGroups: 1 },
+      stop: { pageIndex: 1, completedGroups: 0 },
     };
     rerender(
       React.createElement(PptxSlideHost, {
@@ -167,9 +168,37 @@ describe('P2 PptxSlideHost, SlideVisualizer, and minimal Editor UI', () => {
     );
 
     await waitFor(() => {
-      expect(seek).toHaveBeenCalledWith(1, 1);
+      expect(seek).toHaveBeenCalledWith(1, 0);
     });
     expect(container.querySelector('iframe')).toBe(iframe);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // A contiguous block of the same instance retains the iframe/runtime.
+    const contiguous = { ...slide, id: 'next-block', pptx: { ...slide.pptx!, range: { first: { pageIndex: 1, completedGroups: 1 }, last: { pageIndex: 1, completedGroups: 1 } } } };
+    const nextState = { ...state2, slideId: contiguous.id, operationId: 'op-3', stop: { pageIndex: 1, completedGroups: 1 } };
+    rerender(React.createElement(PptxSlideHost, { slide: contiguous, pptxState: nextState, requireProjectionState: true }));
+    await waitFor(() => expect(seek).toHaveBeenLastCalledWith(1, 1));
+    expect(container.querySelector('iframe')).toBe(iframe);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // A failed frame must not poison later instances of the same package.
+    seek.mockImplementation(() => { throw new Error('Runtime failure'); });
+    rerender(React.createElement(PptxSlideHost, { slide: contiguous, pptxState: { ...nextState, operationId: 'failed-seek' }, requireProjectionState: true }));
+    await waitFor(() => expect(container.querySelector('iframe')).toBeNull());
+    seek.mockImplementation(() => {});
+    rerender(React.createElement(PptxSlideHost, { slide: contiguous, pptxState: { ...nextState, instanceId: 'recovered', operationId: 'op-5' }, requireProjectionState: true }));
+    const recoveredFrame = await waitFor(() => {
+      expect(container.querySelector('iframe')).not.toBeNull();
+      return container.querySelector('iframe')!;
+    });
+    Object.defineProperty(recoveredFrame, 'contentDocument', { configurable: true, value: doc });
+    Object.defineProperty(recoveredFrame, 'contentWindow', { configurable: true, value: { pptxPlayer: { destroy, seek, fit, stopSounds } } });
+    fireEvent.load(recoveredFrame);
+    await waitFor(() => expect(container.querySelector('[data-pptx-status="ready"]')).not.toBeNull());
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Explicitly starting a new instance replaces the frame even for the same package.
+    rerender(React.createElement(PptxSlideHost, { slide: contiguous, pptxState: { ...nextState, instanceId: 'different', operationId: 'op-4' }, requireProjectionState: true }));
+    await waitFor(() => expect(container.querySelector('iframe')).not.toBe(recoveredFrame));
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -291,6 +320,7 @@ describe('P2 PptxSlideHost, SlideVisualizer, and minimal Editor UI', () => {
       errors: [],
     };
     const handleAddPptxSlide = vi.fn();
+    const setSlidesMock = vi.fn();
     const dummyPres: Presentation = {
       id: 'pres-ed',
       title: 'Editor Demo',
@@ -312,7 +342,7 @@ describe('P2 PptxSlideHost, SlideVisualizer, and minimal Editor UI', () => {
         availableTags: [],
         backgrounds: [],
         slides: dummyPres.slides,
-        setSlides: vi.fn(),
+        setSlides: setSlidesMock,
         mode: 'standard',
         fontScale: 1,
         setFontScale: vi.fn(),
@@ -365,10 +395,21 @@ describe('P2 PptxSlideHost, SlideVisualizer, and minimal Editor UI', () => {
       }),
     );
 
-    expect(screen.getByText(/Bloque PPTX \(P2 manual\)/i)).toBeTruthy();
+    expect(screen.getByText(/Bloque PPTX \(manual\)/i)).toBeTruthy();
     expect(screen.getByText(/Verificado · 2 diapositivas · 4 paradas/i)).toBeTruthy();
 
     fireEvent.click(screen.getByTitle('Añadir bloque PPTX manual'));
     expect(handleAddPptxSlide).toHaveBeenCalledWith(pkgSummary);
+    // LAN HTTP may not expose crypto.randomUUID; splitting still uses the existing ID helper.
+    vi.stubGlobal('crypto', {});
+    fireEvent.click(screen.getByRole('button', { name: 'Siguiente' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Dividir antes de esta parada' }));
+    expect(setSlidesMock).toHaveBeenCalledOnce();
+    const updater = setSlidesMock.mock.calls[0][0];
+    const splitSlides = updater(dummyPres.slides);
+    expect(splitSlides).toHaveLength(3);
+    expect(splitSlides[1].id).not.toBe(splitSlides[2].id);
+    expect(splitSlides[1].pptx.packageId).toBe(splitSlides[2].pptx.packageId);
+    expect(updater(dummyPres.slides)).toEqual(splitSlides);
   });
 });

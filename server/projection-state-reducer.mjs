@@ -336,7 +336,7 @@ const resolveManifestForPackage = (pptxManifests, packageId) => {
   return pptxManifests instanceof Map ? (pptxManifests.get(packageId) ?? null) : (pptxManifests[packageId] ?? null);
 };
 
-const canReusePptxInstance = (prevState, presentation, targetSlide, targetSlideIndex) => {
+const canReusePptxInstance = (prevState, presentation, targetSlide, targetSlideIndex, pptxManifests) => {
   if (!prevState.pptxState || prevState.appMode !== 'slides') return false;
   if (!prevState.presentation?.id || prevState.presentation.id !== presentation?.id) return false;
   if (prevState.pptxState.packageId !== targetSlide.pptx?.packageId) return false;
@@ -353,13 +353,21 @@ const canReusePptxInstance = (prevState, presentation, targetSlide, targetSlideI
     if (candidate.pptx.packageId !== targetSlide.pptx.packageId) return false;
     if (candidate.pptx.playback !== targetSlide.pptx.playback) return false;
     if ((candidate.pptx.background?.mode || 'none') !== (targetSlide.pptx.background?.mode || 'none')) return false;
+    if (i > minIdx) {
+      const manifest = resolveManifestForPackage(pptxManifests, targetSlide.pptx.packageId);
+      const previous = slides[i - 1].pptx;
+      const lastIdx = manifest?.stops.findIndex((s) => isSamePptxStop(s, previous.range.last)) ?? -1;
+      if (!manifest || !checkPptxBlockCompatibility(candidate.pptx, manifest).ok ||
+          !checkPptxBlockCompatibility(previous, manifest).ok || lastIdx < 0 ||
+          !manifest.stops[lastIdx + 1] || !isSamePptxStop(manifest.stops[lastIdx + 1], candidate.pptx.range.first)) return false;
+    }
   }
   return true;
 };
 
 const buildPptxProjectionState = (prevState, presentation, slide, slideIndex, stop, metadata = {}) => {
   const createId = typeof metadata.createId === 'function' ? metadata.createId : () => randomUUID();
-  const reuseInstance = canReusePptxInstance(prevState, presentation, slide, slideIndex);
+  const reuseInstance = canReusePptxInstance(prevState, presentation, slide, slideIndex, metadata.pptxManifests);
   return {
     instanceId: reuseInstance ? prevState.pptxState.instanceId : createId(),
     operationId: createId(),

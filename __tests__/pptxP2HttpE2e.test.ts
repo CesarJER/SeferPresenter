@@ -10,6 +10,7 @@ import type { Presentation } from '../src/types/presentation';
 import type { PptxPackageManifest } from '../src/types/pptx';
 import { generatePresentationSteps } from '../src/utils/navigationUtils';
 import { createSelectStepCommand } from '../src/utils/pptxNavigation';
+import { splitPptxSlide } from '../src/utils/pptxAuthoring';
 import { prepareSyntheticPptxInDataDir } from './helpers/pptxTestFixtures';
 
 type Message = Record<string, unknown>;
@@ -210,6 +211,54 @@ afterEach(async () => {
 });
 
 describe('P2 HTTP + WebSocket + SSE End-to-End Integration', () => {
+  it('persists P3 split ranges/exclusions with ETags and projects native filtered stops without Presenter', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sefer-p3-http-'));
+    tempDirs.push(dataDir);
+    const { manifest, packageId } = await prepareSyntheticPptxInDataDir(dataDir, [{ title: 'P3', clickGroups: 5 }]);
+    const original: Presentation = { id: 'p3-http', title: 'P3', background: '', mode: 'trilingual', fontScale: 1, slides: [{ id: 'block', type: 'pptx', label: 'PPTX', lines: [], pptx: { packageId, range: { first: manifest.stops[0], last: manifest.stops[5] }, excludedStops: [manifest.stops[1]], playback: 'manual', background: { mode: 'none' } } }] };
+    const edited: Presentation = { ...original, slides: splitPptxSlide(original.slides[0], manifest.stops[3], manifest, 'block-2') };
+    const baseUrl = await startIsolatedServer(dataDir);
+    const initial = await fetch(`${baseUrl}/api/presentations`);
+    const saved = await postJson(baseUrl, '/api/presentations', [edited], { 'If-Match': initial.headers.get('etag')! });
+    expect(saved.status).toBe(200);
+    const roundtrip = await (await fetch(`${baseUrl}/api/presentations`)).json();
+    expect(roundtrip).toEqual([edited]);
+    const draft = structuredClone(edited);
+    draft.slides[0].label = 'Unsaved draft';
+    const conflict = await postJson(baseUrl, '/api/presentations', [draft], { 'If-Match': initial.headers.get('etag')! });
+    expect(conflict.status).toBe(412);
+    expect(await (await fetch(`${baseUrl}/api/presentations`)).json()).toEqual([edited]);
+    expect(draft.slides[0].label).toBe('Unsaved draft');
+    const invalid = structuredClone(edited);
+    invalid.slides[0].pptx!.excludedStops = [{ pageIndex: 0, completedGroups: 99 }];
+    expect((await postJson(baseUrl, '/api/presentations', [invalid], { 'If-Match': saved.headers.get('etag')! })).status).toBe(400);
+    expect(await (await fetch(`${baseUrl}/api/presentations`)).json()).toEqual([edited]);
+
+    const control = await connectControl(baseUrl);
+    const audience = await openAudienceSse(baseUrl);
+    const steps = generatePresentationSteps(edited, new Map([[packageId, manifest]]));
+    expect(steps).toHaveLength(5);
+    expect((await sendCommand(baseUrl, control, { command: 'SELECT_PRESENTATION_AND_SLIDE', presentation: edited, slideIndex: 0 })).status).toBe(200);
+    const state = async () => (await (await fetch(`${baseUrl}/api/audience/state`)).json()) as { pptxState: { instanceId: string; stop: unknown }; presentation: { slides: Array<{ id: string }> } };
+    const first = await state();
+    expect((await sendCommand(baseUrl, control, createSelectStepCommand(edited, steps, 1) as unknown as Message)).status).toBe(200);
+    expect((await state()).pptxState.stop).toEqual(manifest.stops[2]);
+    expect((await sendCommand(baseUrl, control, createSelectStepCommand(edited, steps, 2) as unknown as Message)).status).toBe(200);
+    const next = await state();
+    expect(next.pptxState.stop).toEqual(manifest.stops[3]);
+    expect(next.pptxState.instanceId).toBe(first.pptxState.instanceId);
+    expect(next.presentation.slides[0].id).toBe('block-2');
+    await vi.waitFor(() => expect((audience.stream.events.at(-1)?.pptxState as Message)?.stop).toEqual(manifest.stops[3]));
+    const stale = createSelectStepCommand(original, generatePresentationSteps(original, new Map([[packageId, manifest]])), 2);
+    expect((await sendCommand(baseUrl, control, stale as unknown as Message)).status).toBe(400);
+    expect((await state()).pptxState).toEqual(next.pptxState);
+    // A new SSE subscriber gets the current pose without replaying historical clicks.
+    const reconnected = await openAudienceSse(baseUrl);
+    expect((reconnected.stream.events.at(-1)?.pptxState as Message)?.stop).toEqual(manifest.stops[3]);
+    expect((reconnected.stream.events.at(-1)?.pptxState as Message)?.instanceId).toBe(first.pptxState.instanceId);
+    expect(fs.readdirSync(path.join(dataDir, 'public/pptx/packages'), { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name)).toEqual([packageId]);
+  });
+
   it('completes Control -> Audience projection with Presenter disconnected, enforces security whitelist, ETag, and late-join recovery', async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sefer-p2-e2e-'));
     tempDirs.push(dataDir);

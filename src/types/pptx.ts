@@ -1,4 +1,4 @@
-/** P0 integration contract; runtime support is not enabled. See docs/api/pptx.md. */
+/** PPTX integration contract. P1–P3 manual support; timing/audio remain deferred. See docs/api/pptx.md. */
 export type PptxEngineRevision = 'c8a96ebef4516e9d483c0bc54c61a3245c15aeb4';
 
 /** Zero-based native page and number of completed native main-sequence groups. */
@@ -86,7 +86,7 @@ export type PptxBackgroundPolicy =
   | { mode: 'independent' }
   | { mode: 'linked'; occurrenceId: string };
 
-/** Future Slide.pptx data; package stops stay outside the persisted catalog. */
+/** Slide.pptx data; package stops stay outside the persisted catalog. */
 export interface PptxBlockData {
   packageId: string;
   range: { first: PptxStop; last: PptxStop };
@@ -95,7 +95,7 @@ export interface PptxBlockData {
   background: PptxBackgroundPolicy;
 }
 
-/** Future member of PresentationStep, resolved through the existing SELECT_STEP. */
+/** Member of PresentationStep, resolved through the existing SELECT_STEP. */
 export interface PptxPresentationStep {
   type: 'pptx';
   slideIndex: number;

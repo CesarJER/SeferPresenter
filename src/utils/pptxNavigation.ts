@@ -23,7 +23,8 @@ export function expandPptxSlideSteps(
   const lastIdx = manifest.stops.findIndex((stop) => isSamePptxStop(stop, slide.pptx!.range.last));
   if (firstIdx < 0 || lastIdx < 0 || firstIdx > lastIdx) return [];
 
-  return manifest.stops.slice(firstIdx, lastIdx + 1).map((stop) => ({
+  const excluded = new Set(slide.pptx.excludedStops.map((stop) => `${stop.pageIndex}:${stop.completedGroups}`));
+  return manifest.stops.slice(firstIdx, lastIdx + 1).filter((stop) => !excluded.has(`${stop.pageIndex}:${stop.completedGroups}`)).map((stop) => ({
     type: 'pptx',
     slideIndex,
     packageId: slide.pptx!.packageId,
@@ -73,6 +74,8 @@ export function buildLocalPptxProjectionState(
   prevSlideIndex: number,
   targetSlideIndex: number,
   stop: PptxStop,
+  manifestsByPackageId: ReadonlyMap<string, PptxPackageManifest | null> | undefined,
+  previousPresentationId: string | null,
 ): PptxProjectionState | null {
   const targetSlide = presentation?.slides[targetSlideIndex];
   if (!presentation || !targetSlide || targetSlide.type !== 'pptx' || !targetSlide.pptx) {
@@ -82,7 +85,9 @@ export function buildLocalPptxProjectionState(
   let reuseInstance = false;
   if (
     prevState &&
+    previousPresentationId === presentation.id &&
     prevSlideIndex >= 0 &&
+    presentation.slides[prevSlideIndex]?.id === prevState.slideId &&
     prevState.packageId === targetSlide.pptx.packageId
   ) {
     const startIdx = Math.min(prevSlideIndex, targetSlideIndex);
@@ -105,6 +110,17 @@ export function buildLocalPptxProjectionState(
       if ((candidate.pptx.background?.mode || 'none') !== (targetSlide.pptx.background?.mode || 'none')) {
         reuseInstance = false;
         break;
+      }
+      if (i > startIdx) {
+        const manifest = manifestsByPackageId?.get(targetSlide.pptx.packageId);
+        const previous = presentation.slides[i - 1].pptx!;
+        const lastIdx = manifest?.stops.findIndex((s) => isSamePptxStop(s, previous.range.last)) ?? -1;
+        if (!manifest || !checkPptxBlockCompatibility(candidate.pptx, manifest).ok ||
+            !checkPptxBlockCompatibility(previous, manifest).ok || lastIdx < 0 ||
+            !manifest.stops[lastIdx + 1] || !isSamePptxStop(manifest.stops[lastIdx + 1], candidate.pptx.range.first)) {
+          reuseInstance = false;
+          break;
+        }
       }
     }
   }

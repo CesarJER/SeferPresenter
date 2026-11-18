@@ -44,10 +44,11 @@ Una casilla completada aquí no certifica un despliegue distinto.
 
 ## Implementación y mantenimiento pendientes
 
-- [ ] Completar aceptación visual y de dispositivos de P1/P2 PPTX manual y
+- [ ] Completar aceptación visual y de dispositivos de P1–P3 PPTX manual y
   silencioso, ya implementados según el [contrato](docs/api/pptx.md).
   El preparador 1.0.1 rechaza paquetes anteriores para exigir regeneración;
-  P3/P4 y PDF quedan aplazados. Las regresiones locales no acreditan aceptación
+  P3 permite rangos, exclusiones y división con preview muda local;
+  P4 y PDF quedan aplazados. Las regresiones locales no acreditan aceptación
   de navegador/audio físico ni de una instalación desplegada.
 
 - [x] Cerrar la invalidación de streams Audience ya abiertos al rotar una sesión

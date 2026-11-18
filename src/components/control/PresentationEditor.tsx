@@ -12,6 +12,8 @@ import type {
 import { CustomSearchSelect } from '../shared/CustomSearchSelect';
 import { FormatLegend } from '../shared/FormatLegend';
 import { SlideRow } from './SlideRow';
+import { splitPptxSlide } from '../../utils/pptxAuthoring';
+import { makeClientId } from '../../utils/normalizePresentation';
 
 type EditorMode = 'list' | 'edit';
 type PresentationMode = 'standard' | 'trilingual';
@@ -388,6 +390,17 @@ export const PresentationEditor: React.FC<PresentationEditorProps> = ({
                           {slides.map((slide, idx) => (
                             <SlideRow
                               key={slide.id}
+                              onPptxChange={(block) => setSlides((current) => current.map((item) => item.id === slide.id ? { ...item, pptx: block } : item))}
+                              onPptxSplit={(stop) => {
+                                const newSlideId = makeClientId();
+                                setSlides((current) => {
+                                  const index = current.findIndex((item) => item.id === slide.id);
+                                  const manifest = slide.pptx && pptxManifests?.get(slide.pptx.packageId);
+                                  if (index < 0 || !manifest) return current;
+                                  const parts = splitPptxSlide(current[index], stop, manifest, newSlideId);
+                                  return [...current.slice(0, index), ...parts, ...current.slice(index + 1)];
+                                });
+                              }}
                               slide={slide}
                               idx={idx}
                               slides={slides}

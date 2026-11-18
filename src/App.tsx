@@ -172,11 +172,13 @@ function App() {
 
     if (step.type === 'pptx') {
       const nextPptxState = buildLocalPptxProjectionState(
-        pptxStateRef.current,
+        appModeRef.current === 'slides' ? pptxStateRef.current : null,
         currentPresentationRef.current,
         prevSlideIdx,
         step.slideIndex,
         step.stop,
+        pptxManifests,
+        currentPresentationRef.current?.id ?? null,
       );
       pptxStateRef.current = nextPptxState;
       setPptxState(nextPptxState);
@@ -223,7 +225,7 @@ function App() {
         });
       }
     }
-  }, [completeQuizTimer, steps]);
+  }, [completeQuizTimer, steps, pptxManifests]);
 
   const applyStepIndexRef = useRef(applyStepIndex);
   useEffect(() => {
@@ -615,7 +617,11 @@ function App() {
     const resolvedStep = stepIdx >= 0 ? stepList[stepIdx] : undefined;
     const nextPptxState =
       slide?.type === 'pptx' && resolvedStep?.type === 'pptx' && resolvedStep.slideIndex === idx
-        ? buildLocalPptxProjectionState(pptxStateRef.current, normalizedPresentation, prevSlideIdx, idx, resolvedStep.stop)
+        ? buildLocalPptxProjectionState(
+            appModeRef.current === 'slides' ? pptxStateRef.current : null,
+            normalizedPresentation, prevSlideIdx, idx, resolvedStep.stop, pptxManifests,
+            currentPresentationRef.current?.id ?? null,
+          )
         : null;
     pptxStateRef.current = nextPptxState;
     setPptxState(nextPptxState);
