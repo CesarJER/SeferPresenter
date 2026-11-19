@@ -1,4 +1,4 @@
-/** PPTX integration contract. P1–P3 manual support; timing/audio remain deferred. See docs/api/pptx.md. */
+/** PPTX integration contract. See docs/api/pptx.md. */
 export type PptxEngineRevision = 'c8a96ebef4516e9d483c0bc54c61a3245c15aeb4';
 
 /** Zero-based native page and number of completed native main-sequence groups. */
@@ -118,6 +118,8 @@ export interface PptxTransportState {
   status: 'idle' | 'playing' | 'paused' | 'ended';
   basePositionSec: number;
   baseServerTimeMs: number;
+  endPositionSec: number;
+  endStop: PptxStop;
   pendingPause: { positionSec: number; serverTimeMs: number } | null;
 }
 

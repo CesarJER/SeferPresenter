@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 export const PPTX_ENGINE_REVISION = 'c8a96ebef4516e9d483c0bc54c61a3245c15aeb4'
-export const PPTX_PREPARER_VERSION = '1.0.1'
+export const PPTX_PREPARER_VERSION = '1.0.2'
 
 export const DEFAULT_PPTX_BUDGETS = Object.freeze({
   maxInputBytes: 64 * 1024 * 1024,
@@ -480,7 +480,8 @@ export const validatePptxManifest = (manifest, options = {}) => {
       if (!Array.isArray(motions) || motions.length === 0) {
         errors.push('timing.motions must be a non-empty array')
       } else {
-        let prevEffectiveStart = -1
+        let previousMotionEnd = 0
+        let previousTarget = null
         const transitionByPage = new Map()
         const groupsByPage = new Map()
         for (let i = 0; i < motions.length; i += 1) {
@@ -544,11 +545,18 @@ export const validatePptxManifest = (manifest, options = {}) => {
           ) {
             errors.push(`timing.motions[${i}] exceeds timing.durationMs`)
           }
-          if (typeof motion.effectiveStartMs === 'number' && motion.effectiveStartMs < prevEffectiveStart) {
-            errors.push('timing.motions effectiveStartMs must be non-decreasing')
+          if (isFiniteNonNegative(motion.effectiveStartMs) && isFiniteNonNegative(motion.durationMs)) {
+            if (motion.effectiveStartMs < previousMotionEnd) {
+              errors.push('timing.motions must not overlap')
+            }
+            previousMotionEnd = motion.effectiveStartMs + motion.durationMs
           }
-          if (isFiniteNonNegative(motion.effectiveStartMs)) {
-            prevEffectiveStart = motion.effectiveStartMs
+          if (validatePptxStop(motion.target, validPages ? manifest.pages : null)) {
+            if (previousTarget && (previousTarget.pageIndex > motion.target.pageIndex ||
+                (previousTarget.pageIndex === motion.target.pageIndex && previousTarget.completedGroups >= motion.target.completedGroups))) {
+              errors.push('timing.motions must be in native target order')
+            }
+            previousTarget = motion.target
           }
         }
 

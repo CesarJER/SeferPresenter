@@ -414,6 +414,7 @@ const PresenterScreen: React.FC<PresenterScreenProps> = ({
             slide={slide}
             pptxState={pptxState}
             requireProjectionState={requirePptxProjectionState}
+            serverNow={serverNow}
           />
         </div>
       )}

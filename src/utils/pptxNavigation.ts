@@ -76,6 +76,7 @@ export function buildLocalPptxProjectionState(
   stop: PptxStop,
   manifestsByPackageId: ReadonlyMap<string, PptxPackageManifest | null> | undefined,
   previousPresentationId: string | null,
+  previousBlock?: Slide['pptx'],
 ): PptxProjectionState | null {
   const targetSlide = presentation?.slides[targetSlideIndex];
   if (!presentation || !targetSlide || targetSlide.type !== 'pptx' || !targetSlide.pptx) {
@@ -111,6 +112,11 @@ export function buildLocalPptxProjectionState(
         reuseInstance = false;
         break;
       }
+      if (targetSlide.pptx.background.mode === 'linked' &&
+          (candidate.pptx.background.mode !== 'linked' || candidate.pptx.background.occurrenceId !== targetSlide.pptx.background.occurrenceId)) {
+        reuseInstance = false;
+        break;
+      }
       if (i > startIdx) {
         const manifest = manifestsByPackageId?.get(targetSlide.pptx.packageId);
         const previous = presentation.slides[i - 1].pptx!;
@@ -124,6 +130,12 @@ export function buildLocalPptxProjectionState(
       }
     }
   }
+  if (reuseInstance && previousBlock && (
+    previousBlock.playback !== targetSlide.pptx.playback ||
+    previousBlock.background.mode !== targetSlide.pptx.background.mode ||
+    (previousBlock.background.mode === 'linked' && targetSlide.pptx.background.mode === 'linked' &&
+      previousBlock.background.occurrenceId !== targetSlide.pptx.background.occurrenceId)
+  )) reuseInstance = false;
 
   return {
     instanceId: reuseInstance && prevState ? prevState.instanceId : randomUuid(),

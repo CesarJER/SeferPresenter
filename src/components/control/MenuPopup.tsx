@@ -1916,6 +1916,7 @@ const MenuPopup: React.FC<MenuPopupProps> = ({
                             entry.step.type === 'pptx' && entry.step.slideIndex === currentSlideIndex,
                         );
                       const manifestErr = pptxManifestErrors?.get(activeSlide.pptx.packageId);
+                      const transport = pptxState?.slideId === activeSlide.id ? pptxState?.transport : null;
                       return (
                         <div
                           id="section-pptx-step-controls"
@@ -1929,6 +1930,22 @@ const MenuPopup: React.FC<MenuPopupProps> = ({
                                 : 'Sin sincronizar'}
                             </span>
                           </div>
+                          {transport && pptxState && emitCommand && (
+                            <div className="flex flex-wrap items-center gap-2" onKeyDown={(event) => event.stopPropagation()}>
+                              {(['PLAY', 'PAUSE', 'STOP'] as const).map((action) => (
+                                <button key={action} type="button"
+                                  disabled={action === 'PLAY' ? (transport.status === 'playing' && !transport.pendingPause) || transport.status === 'ended' : action === 'PAUSE' && (transport.status !== 'playing' || Boolean(transport.pendingPause))}
+                                  className="rounded border border-gray-700 bg-gray-800 px-2 py-1 text-xs disabled:opacity-40"
+                                  onClick={() => emitCommand({ command: 'PPTX_TRANSPORT', action, instanceId: pptxState.instanceId, expectedVersion: transport.version })}>
+                                  {action === 'PLAY' ? translate('control:AudioPanel.play', 'Reproducir') : action === 'PAUSE'
+                                    ? translate('control:AudioPanel.pause', 'Pausar') : translate('control:PptxTransport.stop', 'Detener')}
+                                </button>
+                              ))}
+                              {transport.pendingPause && <span role="status" className="text-xs text-amber-200">
+                                {translate('control:PptxTransport.pendingPause', 'Pausa al finalizar el movimiento')}
+                              </span>}
+                            </div>
+                          )}
                           {manifestErr ? (
                             <div className="text-[11px] text-red-300 bg-red-950/30 border border-red-900/50 rounded-sm px-2 py-1">
                               {manifestErr.message}

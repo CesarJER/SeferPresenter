@@ -74,11 +74,82 @@ const makePptxSlide = (): Slide => ({
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('P2 PptxSlideHost, SlideVisualizer, and minimal Editor UI', () => {
   it('uses a UI fixture that satisfies the real manifest contract', () => {
     expect(validatePptxManifest(makeManifest())).toEqual({ ok: true, errors: [] });
+  });
+
+  it('applies the timed snapshot in the host and mutes, resumes and cleans up audio locally', async () => {
+    const manifest = makeManifest();
+    const [first, last] = manifest.stops;
+    const sha256 = sha256Hex('test audio');
+    manifest.pages = manifest.pages.slice(0, 1);
+    manifest.stops = [first, last];
+    manifest.capabilities.timed = true;
+    manifest.resources = [{ sha256, url: `/pptx/assets/${sha256}.wav`, mediaType: 'audio/wav', byteLength: 10, sourceSha256: sha256, transform: 'original' }];
+    manifest.audio = [{ occurrenceId: 'audio', resourceSha256: sha256, role: 'background', pageIndex: 0, nativeCueId: 'fixture', volume: 0.6,
+      timing: { startMs: 0, endMs: 1500, resourceOffsetMs: 100 } }];
+    manifest.timing = {
+      durationMs: 1500,
+      stops: [{ stop: first, positionMs: 0 }, { stop: last, positionMs: 1000 }],
+      motions: [
+        { target: first, phase: 'transition', nativeGroupIndex: null, originalStartMs: 0, effectiveStartMs: 0, durationMs: 0 },
+        { target: last, phase: 'group', nativeGroupIndex: 0, originalStartMs: 500, effectiveStartMs: 500, durationMs: 500 },
+      ],
+    };
+    manifest.packageId = computeManifestPackageId(manifest);
+    expect(validatePptxManifest(manifest).ok).toBe(true);
+    const slide: Slide = { ...makePptxSlide(), pptx: { packageId: manifest.packageId, range: { first, last },
+      excludedStops: [], playback: 'timed', background: { mode: 'linked', occurrenceId: 'audio' } } };
+    const state: PptxProjectionState = {
+      instanceId: 'timed', operationId: 'play', slideId: slide.id, packageId: manifest.packageId, stop: first,
+      transport: { timelineId: 'timed', status: 'playing', version: 1, basePositionSec: 0, baseServerTimeMs: 10000, endPositionSec: 1.5, endStop: last, pendingPause: null },
+    };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify(manifest))));
+    const audio = {
+      paused: true, currentTime: 0, volume: 1,
+      play: vi.fn(async () => { audio.paused = false; }),
+      pause: vi.fn(() => { audio.paused = true; }),
+      removeAttribute: vi.fn(), load: vi.fn(),
+    };
+    const Audio = vi.fn(function () { return audio; });
+    vi.stubGlobal('Audio', Audio);
+    const cancelFrame = vi.spyOn(window, 'cancelAnimationFrame');
+    let now = 10200;
+    const { container, unmount } = render(<PptxSlideHost slide={slide} pptxState={state} requireProjectionState serverNow={() => now} />);
+    const iframe = await waitFor(() => {
+      const frame = container.querySelector('iframe');
+      expect(frame).not.toBeNull();
+      return frame!;
+    });
+    const doc = document.implementation.createHTMLDocument();
+    doc.body.innerHTML = '<div class="pp-deck"></div>';
+    const player = {
+      destroy: vi.fn(), seek: vi.fn(), previewTransition: vi.fn(), renderTransition: vi.fn(), render: vi.fn(),
+      runCommands: vi.fn(), onStepComplete: vi.fn(), scheduleAdvance: vi.fn(), loop: vi.fn(),
+    };
+    Object.defineProperty(iframe, 'contentDocument', { configurable: true, value: doc });
+    Object.defineProperty(iframe, 'contentWindow', { configurable: true, value: { pptxPlayer: player } });
+    fireEvent.load(iframe);
+    await waitFor(() => expect(audio.play).toHaveBeenCalledOnce());
+    expect(audio.currentTime).toBeCloseTo(0.3);
+    now = 10300;
+    fireEvent.click(screen.getByRole('button', { name: 'Silenciar audio PPTX' }));
+    expect(audio.paused).toBe(true);
+    now = 10475;
+    fireEvent.click(screen.getByRole('button', { name: 'Activar audio PPTX' }));
+    await waitFor(() => expect(audio.paused).toBe(false));
+    expect(audio.currentTime).toBeCloseTo(0.575);
+    expect(Audio).toHaveBeenCalledOnce();
+    expect(container.querySelector('iframe')).toBe(iframe);
+    cancelFrame.mockClear();
+    unmount();
+    expect(cancelFrame).toHaveBeenCalledOnce();
+    expect(audio.removeAttribute).toHaveBeenCalledWith('src');
+    expect(audio.paused).toBe(true);
   });
   it('hardens passive iframe runtime, calls seek(pageIndex, completedGroups) without reload, and mutes native media', async () => {
     const manifest = makeManifest();

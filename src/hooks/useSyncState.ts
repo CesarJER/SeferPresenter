@@ -393,7 +393,7 @@ export function useSyncState(props: UseSyncStateProps) {
       clientId: clientIdRef.current,
       payload,
     });
-    channel.postMessage(message);
+    if (payload.command !== 'PPTX_TRANSPORT') channel.postMessage(message);
     if (wsStatus === 'open') {
       wsSendRef.current(message.type, message as unknown as Record<string, unknown>);
     } else {
@@ -405,6 +405,8 @@ export function useSyncState(props: UseSyncStateProps) {
   }, [channel, clientIdRef, wsStatus]);
 
   const applyAudioTelemetry = useCallback((incomingAudioState: AudioState) => {
+    const currentPptx = pptxStateRef?.current;
+    if (currentPptx?.transport && currentPresentationRef.current?.slides[currentSlideIndexRef.current]?.pptx?.background.mode === 'linked') return;
     const currentAudioState = audioStateRef.current;
     const isDifferent =
       currentAudioState.isPlaying !== incomingAudioState.isPlaying ||
@@ -421,7 +423,7 @@ export function useSyncState(props: UseSyncStateProps) {
       audioStateRef.current = incomingAudioState;
       setAudioState(incomingAudioState);
     }
-  }, [audioStateRef, setAudioState]);
+  }, [audioStateRef, currentPresentationRef, currentSlideIndexRef, pptxStateRef, setAudioState]);
 
   const emitAudioTelemetry = useCallback((audioState: AudioState) => {
     audioStateRef.current = audioState;

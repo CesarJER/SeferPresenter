@@ -39,7 +39,10 @@ function normalizeTimelinePosition(positionSec: number, durationSec: number | nu
   return Math.min(safePositionSec, durationSec);
 }
 
-export function calcCurrentPositionSec(timeline: AudioTimelineState, nowMs: number): number {
+export function calcCurrentPositionSec(
+  timeline: Pick<AudioTimelineState, 'status' | 'basePositionSec' | 'baseServerTimeMs' | 'durationSec' | 'loop' | 'playbackRate'>,
+  nowMs: number,
+): number {
   if (timeline.status !== 'playing') {
     return normalizeTimelinePosition(timeline.basePositionSec, timeline.durationSec, timeline.loop);
   }

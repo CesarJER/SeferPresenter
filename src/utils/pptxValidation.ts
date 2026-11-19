@@ -10,6 +10,9 @@ import type {
 export const PPTX_ENGINE_REVISION: PptxEngineRevision = 'c8a96ebef4516e9d483c0bc54c61a3245c15aeb4';
 export const PPTX_SHA256_PATTERN = /^[a-f0-9]{64}$/;
 export const PPTX_STOP_LIMIT = 100000;
+export const hasPptxTiming = (manifest: PptxPackageManifest): boolean =>
+  Boolean(manifest.capabilities.timed && manifest.timing) &&
+  !manifest.resources.some((resource) => resource.mediaType.startsWith('video/'));
 export const PPTX_ID_MAX_LENGTH = 200;
 
 const STOP_KEYS = ['pageIndex', 'completedGroups'] as const;
@@ -18,6 +21,9 @@ const BLOCK_KEYS = ['packageId', 'range', 'excludedStops', 'playback', 'backgrou
 const BACKGROUND_KEYS = ['mode'] as const;
 const GUARD_KEYS = ['presentationId', 'slideId', 'packageId', 'stop'] as const;
 const STATE_KEYS = ['instanceId', 'operationId', 'slideId', 'packageId', 'stop', 'transport'] as const;
+const TRANSPORT_KEYS = ['timelineId', 'version', 'status', 'basePositionSec', 'baseServerTimeMs', 'endPositionSec', 'endStop', 'pendingPause'] as const;
+const PAUSE_KEYS = ['positionSec', 'serverTimeMs'] as const;
+const isTime = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> => {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
@@ -121,13 +127,19 @@ export const validatePptxBlockDataValue = (value: unknown, path: string, errors:
     });
   }
 
-  if (value.playback !== 'manual') {
-    errors.push(`${path}.playback must be "manual" in P2`);
+  if (value.playback !== 'manual' && value.playback !== 'timed') {
+    errors.push(`${path}.playback must be manual or timed`);
   }
 
-  checkExactKeys(value.background, BACKGROUND_KEYS, `${path}.background`, errors);
-  if (isPlainObject(value.background) && value.background.mode !== 'none') {
-    errors.push(`${path}.background.mode must be "none" in P2`);
+  const background = value.background;
+  if (isPlainObject(background) && background.mode === 'linked') {
+    checkExactKeys(background, ['mode', 'occurrenceId'], `${path}.background`, errors);
+    if (value.playback !== 'timed' || !isNonNegativeBoundedString(background.occurrenceId)) {
+      errors.push(`${path}.background requires timed playback and an occurrenceId`);
+    }
+  } else if (checkExactKeys(background, BACKGROUND_KEYS, `${path}.background`, errors) &&
+             background.mode !== 'none' && background.mode !== 'independent') {
+    errors.push(`${path}.background.mode must be none, independent or linked`);
   }
 
   return errors.length === startErrors;
@@ -178,8 +190,23 @@ export const validatePptxProjectionStateValue = (
     errors.push(`${path}.packageId must be a lowercase 64-char sha256 hex digest`);
   }
   validatePptxStopValue(value.stop, `${path}.stop`, errors);
-  if (value.transport !== null) {
-    errors.push(`${path}.transport must be null in P2 manual mode`);
+  const t = value.transport;
+  if (t !== null && checkExactKeys(t, TRANSPORT_KEYS, `${path}.transport`, errors)) {
+    if (!isNonNegativeBoundedString(t.timelineId) || !Number.isSafeInteger(t.version) || !isTime(t.version) ||
+        !['idle', 'playing', 'paused', 'ended'].includes(String(t.status)) ||
+        !isTime(t.basePositionSec) || !isTime(t.baseServerTimeMs) || !isTime(t.endPositionSec) || t.basePositionSec > t.endPositionSec) {
+      errors.push(`${path}.transport has invalid anchor or bounds`);
+    }
+    validatePptxStopValue(t.endStop, `${path}.transport.endStop`, errors);
+    if (t.pendingPause !== null && checkExactKeys(t.pendingPause, PAUSE_KEYS, `${path}.transport.pendingPause`, errors)) {
+      const p = t.pendingPause;
+      if (t.status !== 'playing' || !isTime(p.positionSec) || !isTime(p.serverTimeMs) ||
+          !isTime(t.basePositionSec) || !isTime(t.baseServerTimeMs) || !isTime(t.endPositionSec) ||
+          p.positionSec < t.basePositionSec || p.positionSec > t.endPositionSec || p.serverTimeMs < t.baseServerTimeMs ||
+          Math.abs((p.positionSec - t.basePositionSec) * 1000 - (p.serverTimeMs - t.baseServerTimeMs)) > 1) {
+        errors.push(`${path}.transport.pendingPause has invalid boundary`);
+      }
+    }
   }
 
   return errors.length === startErrors;
@@ -245,6 +272,13 @@ export const checkPptxBlockCompatibility = (
       code: 'PPTX_CAPABILITY_UNSUPPORTED',
       message: `PPTX package ${block.packageId} does not support manual playback`,
     };
+  }
+  if (block.playback === 'timed' && !hasPptxTiming(manifest)) {
+    return { ok: false, code: 'PPTX_TIMING_UNAVAILABLE', message: 'PPTX package has no accepted timing map' };
+  }
+  const background = block.background;
+  if (background.mode === 'linked' && !manifest.audio.some((a) => a.role === 'background' && a.occurrenceId === background.occurrenceId && a.timing)) {
+    return { ok: false, code: 'PPTX_BACKGROUND_UNAVAILABLE', message: 'Linked PPTX background occurrence is unavailable' };
   }
   const firstIdx = manifest.stops.findIndex((stop) => isSamePptxStop(stop, block.range.first));
   const lastIdx = manifest.stops.findIndex((stop) => isSamePptxStop(stop, block.range.last));

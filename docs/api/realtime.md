@@ -101,12 +101,20 @@ La tabla de sintaxis al final se extrajo de RemoteCommandPayload. La enforcement
 está en [reducer](../../server/projection-state-reducer.mjs) y sus validadores;
 el productor es App/main-control y Voice usa SCRIPTURE_PROJECT existente.
 La consecuencia observable es un snapshot de backend, no una promesa de ACK
-dedicado por comando. En bloques `type: 'pptx'` (P2 manual), `SELECT_STEP`
+dedicado por comando. En bloques `type: 'pptx'`, `SELECT_STEP`
 exige `pptxTarget` (`PptxSelectionGuard`), comprobando presentación, slide,
 paquete, parada y capacidades antes de actualizar `pptxState: PptxProjectionState | null`
 en `SYNC_STATE` (sin incluir HTML, frames ni binarios). RESET_STATE con
 clearSession requiere que persista el nuevo límite de sesión; el fallo no debe
 describirse como reset exitoso.
+
+`PPTX_TRANSPORT` usa `action: PLAY | PAUSE | STOP`, `instanceId` y
+`expectedVersion`. El Control autorizado actúa sobre el estado temporizado
+confirmado. La pausa en movimiento publica una frontera común calculada con
+el mapa. Los saltos conservan `SELECT_STEP`. El reloj general mantiene su
+transporte en modo independiente y se detiene al entrar en fondo vinculado.
+El [contrato PPTX](pptx.md#estado-de-sesión-y-transporte) detalla las fronteras,
+la recuperación y los dos roles de audio.
 
 ## Timeline
 

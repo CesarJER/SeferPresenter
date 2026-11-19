@@ -123,7 +123,8 @@ export async function fetchPublicPptxManifest(
 
   try {
     const manifest = (await res.json()) as PptxPackageManifest;
-    if (!manifest || manifest.packageId !== packageId || !Array.isArray(manifest.stops)) {
+    if (!manifest || manifest.packageId !== packageId || !Array.isArray(manifest.stops) ||
+        !Array.isArray(manifest.audio) || !Array.isArray(manifest.resources)) {
       return {
         ok: false,
         status: 422,

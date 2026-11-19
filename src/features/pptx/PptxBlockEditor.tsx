@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import type { Slide } from '../../types/presentation';
 import type { PptxBlockData, PptxPackageManifest, PptxStop } from '../../types/pptx';
 import { expandPptxSlideSteps } from '../../utils/pptxNavigation';
-import { isSamePptxStop } from '../../utils/pptxValidation';
+import { hasPptxTiming, isSamePptxStop } from '../../utils/pptxValidation';
 import { resizePptxRange } from '../../utils/pptxAuthoring';
 import { translate } from '../../i18n/runtime';
 import { useUiTranslation } from '../../i18n/useUiTranslation';
@@ -32,6 +32,36 @@ export const PptxBlockEditor: React.FC<Props> = ({ slide, manifest, onChange, on
   const buttonClass = 'px-2 py-1 border border-gray-700 rounded text-xs disabled:opacity-40 hover:bg-gray-800';
   return (
     <section className="space-y-2" onKeyDown={(e) => e.stopPropagation()} aria-label={translate('control:PptxBlockEditor.editor', 'Editar rango PPTX')}>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <label className="flex flex-col gap-1 text-xs">
+          {translate('control:PptxTransport.mode', 'Reproducción')}
+          <select className={inputClass} value={block.playback} onChange={(event) => {
+            const timed = event.target.value === 'timed';
+            onChange({ ...block, playback: timed ? 'timed' : 'manual',
+              background: !timed && block.background.mode === 'linked' ? { mode: 'none' } : block.background });
+          }}>
+            <option value="manual">{translate('control:PptxTransport.manual', 'Manual')}</option>
+            <option value="timed" disabled={!hasPptxTiming(manifest)}>
+              {translate('control:PptxTransport.timed', 'Usar tiempos grabados de este paquete')}
+            </option>
+          </select>
+        </label>
+        <label className="flex flex-col gap-1 text-xs">
+          {translate('control:PptxTransport.background', 'Fondo de audio')}
+          <select className={inputClass} value={block.background.mode} onChange={(event) => {
+            const mode = event.target.value;
+            const background = manifest.audio.find((item) => item.role === 'background' && item.timing);
+            if (mode === 'linked' && background) onChange({ ...block, background: { mode, occurrenceId: background.occurrenceId } });
+            else onChange({ ...block, background: { mode: mode === 'independent' ? 'independent' : 'none' } });
+          }}>
+            <option value="none">{translate('control:PptxTransport.none', 'Sin fondo del PPTX')}</option>
+            <option value="independent">{translate('control:PptxTransport.independent', 'Audio general independiente')}</option>
+            <option value="linked" disabled={block.playback !== 'timed' || !manifest.audio.some((item) => item.role === 'background' && item.timing)}>
+              {translate('control:PptxTransport.linked', 'Fondo vinculado a los tiempos PPTX')}
+            </option>
+          </select>
+        </label>
+      </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
         {(['first', 'last'] as const).map((edge) => (
           <label key={edge} className="flex flex-col gap-1 text-xs">

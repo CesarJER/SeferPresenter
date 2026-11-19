@@ -26,6 +26,8 @@ import {
 } from './authUtils.mjs'
 import { createVoiceScriptureService } from './voice-scripture-server.mjs'
 import {
+  advancePptxTransport,
+  generatePresentationSteps,
   getDefaultProjectionState,
   makeAudienceSyncStateMessage,
   makeProjectionSyncStateMessage,
@@ -661,7 +663,24 @@ const logStateChange = (state) => {
   // Removed spammy log
 }
 
+let pptxPlaybackContext = null
+const hasLinkedPptxBackground = (state) => Boolean(
+  state.appMode === 'slides' && state.pptxState?.transport &&
+  state.presentation?.slides?.[state.slideIndex]?.pptx?.background?.mode === 'linked',
+)
+const hasTimedPptxSelection = (state) => Boolean(
+  state.pptxState?.transport || state.presentation?.slides?.[state.slideIndex]?.pptx?.playback === 'timed',
+)
+const mayAcceptLegacyProjection = (state) => !hasTimedPptxSelection(state) && !hasTimedPptxSelection(currentState)
+
 const commitState = (state, metadata = {}) => {
+  const linked = hasLinkedPptxBackground(state)
+  if (linked && !hasLinkedPptxBackground(currentState)) {
+    applyAction({ type: 'STOP' })
+    broadcastTimelineState()
+  }
+  if (linked && state.audioState?.isPlaying) state = { ...state, audioState: { ...state.audioState, isPlaying: false } }
+  if (!state.pptxState?.transport) pptxPlaybackContext = null
   currentState = makeProjectionSyncStateMessage(state, {
     clientId: metadata.clientId,
     origin: metadata.origin,
@@ -722,6 +741,9 @@ const reduceRemoteCommandMessage = (message, sourceMeta, beforeSessionReset) => 
   if (!canReduceRemoteCommand(sourceMeta)) {
     return { ok: false, status: 403, error: 'Control is not authorized to mutate projection state' }
   }
+  if (message.payload?.command === 'AUDIO_STATE_CHANGE' && hasLinkedPptxBackground(currentState)) {
+    return { ok: false, status: 409, error: 'PPTX linked background owns the program background' }
+  }
 
   const now = Date.now()
   const candidatePresentations = []
@@ -751,6 +773,15 @@ const reduceRemoteCommandMessage = (message, sourceMeta, beforeSessionReset) => 
     if (presentationId) clearQuizScope(presentationId)
   }
 
+  const nextPptx = result.state.pptxState
+  if (nextPptx?.transport) {
+    const manifest = manifestsByPackageId.get(nextPptx.packageId)
+    pptxPlaybackContext = {
+      pptxManifests: manifestsByPackageId,
+      steps: generatePresentationSteps(result.state.presentation, manifestsByPackageId),
+      positions: new Map(manifest?.timing?.stops.map(({ stop, positionMs }) => [`${stop.pageIndex}:${stop.completedGroups}`, positionMs / 1000])),
+    }
+  }
   const committedState = commitState(result.state, {
     clientId: message.clientId,
     origin: 'control',
@@ -758,7 +789,7 @@ const reduceRemoteCommandMessage = (message, sourceMeta, beforeSessionReset) => 
   })
 
   // Only the local timeline evaluator supplies a null source; payload fields are untrusted.
-  if (sourceMeta !== null && (message.payload.command === 'SELECT_PRESENTATION_AND_SLIDE' || message.payload.command === 'SELECT_STEP')) {
+  if (sourceMeta !== null && !committedState.pptxState && (message.payload.command === 'SELECT_PRESENTATION_AND_SLIDE' || message.payload.command === 'SELECT_STEP')) {
     syncTimelineToSlideSelection({
       presentation: message.payload.presentation || committedState.presentation,
       slideIndex: Number.isInteger(message.payload.slideIndex) ? message.payload.slideIndex : committedState.slideIndex,
@@ -1010,6 +1041,10 @@ const handleApi = async (req, res, url) => {
         sendJson(res, 400, { error: 'Invalid state payload: missing or invalid clientId or slideIndex' })
         return true
       }
+      if (!mayAcceptLegacyProjection(parsed)) {
+        sendJson(res, 409, { error: 'Timed PPTX projection uses server commands' })
+        return true
+      }
       commitState(normalizeProjectionState(parsed), {
         clientId: parsed.clientId,
         origin: parsed.origin === 'presenter' ? 'presenter' : 'control',
@@ -1044,6 +1079,10 @@ const handleApi = async (req, res, url) => {
   }
 
   if (url.pathname === '/api/audio-telemetry' && req.method === 'POST') {
+    if (hasLinkedPptxBackground(currentState)) {
+      sendJson(res, 409, { error: 'PPTX linked background owns the program background' })
+      return true
+    }
     try {
       const body = req.operatorBody
       const telemetry = JSON.parse(body)
@@ -1471,6 +1510,7 @@ const handleWsMessageFromClient = (msg, meta, beforeSessionReset) => {
       validateTelemetry(msg, msg.type)) return false
   if (msg.type === 'SYNC_STATE') {
     if (meta?.role === 'control' && !canReduceRemoteCommand(meta)) return false
+    if (!mayAcceptLegacyProjection(msg)) return false
     commitState(normalizeProjectionState(msg), {
       clientId: msg.clientId,
       origin: msg.origin === 'presenter' ? 'presenter' : 'control',
@@ -1485,6 +1525,7 @@ const handleWsMessageFromClient = (msg, meta, beforeSessionReset) => {
     }
     return result.ok
   } else if (msg.type === 'AUDIO_TELEMETRY') {
+    if (hasLinkedPptxBackground(currentState)) return false
     currentState = { ...currentState, audioState: msg.audioState }
     broadcast(JSON.stringify(msg))
     if (meta?.role === 'presenter' || msg.audioState.lastUpdatedBy === 'projection') {
@@ -1522,6 +1563,12 @@ let lastActiveCueIndex = -1
 let lastSyncMapId = null
 
 const evaluateServerCues = () => {
+  if (pptxPlaybackContext && currentState.pptxState?.transport) {
+    const now = Date.now()
+    const next = advancePptxTransport(currentState, { ...pptxPlaybackContext, now })
+    if (next !== currentState) commitState(next, { origin: 'server', now })
+    return
+  }
   const tl = getTimeline()
   if (tl.status !== 'playing' || tl.syncMode === 'none' || (!tl.syncMapId && !tl.audioSrc)) return
 
@@ -1589,6 +1636,7 @@ server.listen(port, () => {
   const staticLabel = staticDir ? `, serving ${path.relative(rootDir, staticDir)}` : ''
   wsServer = createWsServer(server, handleWsMessageFromClient, {
     presentationSessionStore,
+    isGeneralTimelineAvailable: () => !hasLinkedPptxBackground(currentState),
     onPresentationSessionRotated: (previousSessionId) => {
       resetTimeline()
       lastActiveCueIndex = -1

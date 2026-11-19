@@ -1438,7 +1438,7 @@ const buildTimingEvaluation = ({ pres, pageChains, normalizedProfile, parseXml, 
     const slideEntryMs = presentationCursorMs
     const transitionDurMs =
       vIdx > 0 && slide.transition && slide.transition.type && slide.transition.type !== 'none'
-        ? Math.max(0, Math.round(Number(slide.transition.dur) || 0))
+        ? Math.max(1, Math.round(Number(slide.transition.dur) || 500))
         : 0
 
     motions.push({
@@ -2620,7 +2620,11 @@ const buildPptxPackage = async ({
 
     const runColorPreserveScript =
       '(()=>{for(const s of document.querySelectorAll(".pp-p span")){if(s.style&&s.style.color){s.dataset.pptxRunColor=s.style.color;s.style.setProperty("--pptx-run-color",s.style.color)}}})();\n'
-    const trustedPlayerScript = runColorPreserveScript + PLAYER_SOURCE
+    // The pinned bootstrap registers autoStart for DOMContentLoaded. Disable its
+    // clock and media commands before that callback, not after the iframe load.
+    const passiveBootstrap =
+      '\n(()=>{const p=window.PPTXPlayer.prototype;const passive=()=>{};p.loop=passive;p.scheduleAdvance=passive;p.runCommands=passive;p.onStepComplete=passive;})();\n'
+    const trustedPlayerScript = runColorPreserveScript + PLAYER_SOURCE + passiveBootstrap
     const extraCss =
       '\n.pp-ui,.pp-progress,.pp-notes{display:none!important}\n.pp-p span[data-pptx-run-color]{color:var(--pptx-run-color)}\n'
 
@@ -2652,13 +2656,15 @@ const buildPptxPackage = async ({
       )
     }
 
-    const finalTimedSupported = Boolean(timingEval.timedSupported && audioEval.timedAudioCompatible)
+    const hasVideo = [...resourcesBySha.values()].some((resource) => resource.mediaType.startsWith('video/'))
+    const finalTimedSupported = Boolean(timingEval.timedSupported && audioEval.timedAudioCompatible && !hasVideo)
     const finalTimingMap = finalTimedSupported ? timingEval.timing : null
     const allDiagnostics = [
       ...pageDiagnostics,
       ...timingEval.diagnostics,
       ...audioEval.diagnostics,
       ...engineDiagnostics,
+      ...(hasVideo && timingEval.timedSupported ? [makeDiagnostic('TIMED_EMBEDDED_VIDEO_UNSUPPORTED', 'warning', null)] : []),
     ]
 
     const unsignedManifest = sortManifestCollections({

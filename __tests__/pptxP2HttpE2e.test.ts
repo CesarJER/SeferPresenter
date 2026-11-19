@@ -211,6 +211,77 @@ afterEach(async () => {
 });
 
 describe('P2 HTTP + WebSocket + SSE End-to-End Integration', () => {
+  it('publishes timed P4 anchors and pause boundaries to Audience without Presenter', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sefer-p4-http-'));
+    tempDirs.push(dataDir);
+    const { manifest, packageId } = await prepareSyntheticPptxInDataDir(dataDir, [
+      { title: 'Timed A', advanceMs: 250, backgroundAudio: true }, { title: 'Timed B', advanceMs: 1200, transitionDurationMs: 0 },
+    ]);
+    expect(manifest.capabilities.timed).toBe(true);
+    expect(manifest.timing?.motions[1]).toMatchObject({ target: { pageIndex: 1, completedGroups: 0 }, effectiveStartMs: 250, durationMs: 500 });
+    expect(manifest.timing?.stops[1].positionMs).toBe(750);
+    const linked = manifest.audio.find((item) => item.role === 'background');
+    expect(linked?.timing).toEqual({ startMs: 0, endMs: 1000, resourceOffsetMs: 0 });
+    const presentation: Presentation = {
+      id: 'P4 fixture', title: 'Timed', background: '', fontScale: 1, mode: 'trilingual',
+      slides: [{
+        id: 'timed', label: 'Timed', lines: [], type: 'pptx',
+        pptx: { packageId, range: { first: manifest.stops[0], last: manifest.stops[1] }, playback: 'timed', excludedStops: [], background: { mode: 'independent' } },
+      }],
+    };
+    const baseUrl = await startIsolatedServer(dataDir);
+    const etag = (await fetch(`${baseUrl}/api/presentations`)).headers.get('etag')!;
+    expect((await postJson(baseUrl, '/api/presentations', [presentation], { 'If-Match': etag })).status).toBe(200);
+    const control = await connectControl(baseUrl);
+    const headers = { 'X-Sefer-Operator-Credential': String(control.welcome.operatorCredential) };
+    const legacyAttempt = { clientId: 'fixture', presentation, slideIndex: 0, pptxState: null };
+    expect((await postJson(baseUrl, '/api/state', legacyAttempt, headers)).status).toBe(409);
+    const latestTimeline = () => control.messages.findLast((message) => message.type === 'AUDIO_TIMELINE_STATE')?.timeline as Message | undefined;
+    control.ws.send(JSON.stringify({ type: 'AUDIO_TIMELINE_ACTION', action: { type: 'SET_TRACK', audioSrc: '/audio/fixture.mp3' } }));
+    await vi.waitFor(() => expect(latestTimeline()?.audioSrc).toBe('/audio/fixture.mp3'));
+    control.ws.send(JSON.stringify({ type: 'AUDIO_TIMELINE_ACTION', action: { type: 'PLAY' } }));
+    await vi.waitFor(() => expect(latestTimeline()?.status).toBe('playing'));
+    const generalBefore = latestTimeline();
+    const audience = await openAudienceSse(baseUrl);
+    const read = async () => (await (await fetch(`${baseUrl}/api/audience/state`)).json()).pptxState;
+    expect((await sendCommand(baseUrl, control, { command: 'SELECT_PRESENTATION_AND_SLIDE', presentation, slideIndex: 0 })).status).toBe(200);
+    const idle = await read();
+    expect(idle.transport).toMatchObject({ status: 'idle', endPositionSec: 1.95 });
+    const payload = { command: 'PPTX_TRANSPORT', action: 'PLAY', instanceId: idle.instanceId, expectedVersion: idle.transport.version };
+    expect((await sendCommand(baseUrl, control, payload)).status).toBe(200);
+    expect((await sendCommand(baseUrl, control, payload)).status).toBe(400);
+    const playing = await read();
+    expect(playing.transport.status).toBe('playing');
+    await new Promise((resolve) => setTimeout(resolve, Math.max(0, playing.transport.baseServerTimeMs + 340 - Date.now())));
+    const pause = { ...payload, action: 'PAUSE', expectedVersion: playing.transport.version };
+    expect((await sendCommand(baseUrl, control, pause)).status).toBe(200);
+    await vi.waitFor(() => {
+      const events = audience.stream.events.map((event) => event.pptxState as typeof idle);
+      expect(events.some((state) => state?.transport?.pendingPause?.positionSec === 0.75)).toBe(true);
+      expect(events.at(-1)?.transport?.status).toBe('paused');
+    }, { timeout: 2400 });
+    const paused = await read();
+    expect(paused.stop).toEqual(manifest.stops[1]);
+    expect(paused.transport.basePositionSec).toBe(0.75);
+    const reconnected = await openAudienceSse(baseUrl);
+    expect(reconnected.stream.events.at(-1)?.pptxState).toEqual(paused);
+    expect((await sendCommand(baseUrl, control, { ...payload, action: 'STOP', expectedVersion: paused.transport.version })).status).toBe(200);
+    expect(await read()).toMatchObject({ stop: manifest.stops[0], transport: { status: 'idle', basePositionSec: 0 } });
+    expect(latestTimeline()).toEqual(generalBefore);
+
+    const edited = structuredClone(presentation);
+    edited.slides[0].pptx!.background = { mode: 'linked', occurrenceId: linked!.occurrenceId };
+    expect((await sendCommand(baseUrl, control, { command: 'SELECT_PRESENTATION_AND_SLIDE', presentation: edited, slideIndex: 0 })).status).toBe(200);
+    await vi.waitFor(() => expect(latestTimeline()?.status).toBe('idle'));
+    const linkedState = await read();
+    expect(linkedState.instanceId).not.toBe(idle.instanceId);
+    expect((await postJson(baseUrl, '/api/state', { clientId: 'fixture', slideIndex: 0, pptxState: linkedState }, headers)).status).toBe(409);
+    expect((await sendCommand(baseUrl, control, { command: 'AUDIO_STATE_CHANGE', state: { isPlaying: true } })).status).toBe(409);
+    expect((await sendCommand(baseUrl, control, { command: 'SELECT_PRESENTATION_AND_SLIDE', presentation: null, slideIndex: -1 })).status).toBe(200);
+    expect(await read()).toBeNull();
+    expect(latestTimeline()?.status).toBe('idle');
+  });
+
   it('persists P3 split ranges/exclusions with ETags and projects native filtered stops without Presenter', async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sefer-p3-http-'));
     tempDirs.push(dataDir);

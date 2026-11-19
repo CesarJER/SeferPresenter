@@ -1320,6 +1320,13 @@ export const validateSyncMessage = (value: unknown): ValidationResult<BroadcastM
           }
           if (payload.targetVerse !== undefined && typeof payload.targetVerse !== 'string') baseErrors.push('targetVerse debe ser texto');
           break;
+        case 'PPTX_TRANSPORT':
+          if (typeof payload.instanceId !== 'string' || !payload.instanceId.trim() || payload.instanceId.length > 200 ||
+              !Number.isSafeInteger(payload.expectedVersion) || Number(payload.expectedVersion) < 0 ||
+              !['PLAY', 'PAUSE', 'STOP'].includes(String(payload.action))) {
+            baseErrors.push('Invalid PPTX transport command');
+          }
+          break;
         case 'SELECT_STEP':
           if (!Number.isInteger(payload.stepIndex) || (payload.stepIndex as number) < 0) baseErrors.push('stepIndex debe ser entero >= 0');
           if (payload.pptxTarget !== undefined) {

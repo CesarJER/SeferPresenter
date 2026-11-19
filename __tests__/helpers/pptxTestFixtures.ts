@@ -109,8 +109,8 @@ export const createMinimalPngBuffer = (r = 30, g = 140, b = 220): Buffer => {
   return Buffer.concat([signature, makeChunk('IHDR', ihdr), makeChunk('IDAT', idat), makeChunk('IEND', Buffer.alloc(0))]);
 };
 
-const buildClickTimingXml = (groupCount: number): string => {
-  if (groupCount <= 0) return '';
+const buildClickTimingXml = (groupCount: number, backgroundAudio: boolean): string => {
+  if (groupCount <= 0 && !backgroundAudio) return '';
   const pars = Array.from({ length: groupCount }, (_, idx) => {
     const base = 10 + idx * 3;
     return `<p:par>
@@ -147,6 +147,7 @@ const buildClickTimingXml = (groupCount: number): string => {
                 <p:childTnLst>${pars}</p:childTnLst>
               </p:cTn>
             </p:seq>
+            ${backgroundAudio ? '<p:audio><p:cMediaNode vol="60000" numSld="999"><p:cTn id="901" display="0"/><p:tgtEl><p:spTgt spid="40"/></p:tgtEl></p:cMediaNode></p:audio>' : ''}
           </p:childTnLst>
         </p:cTn>
       </p:par>
@@ -159,6 +160,9 @@ export interface SyntheticDeckSlideConfig {
   clickGroups?: number;
   withImage?: boolean;
   notesText?: string;
+  advanceMs?: number;
+  transitionDurationMs?: number;
+  backgroundAudio?: boolean;
 }
 
 export async function prepareSyntheticPptxInDataDir(
@@ -175,6 +179,7 @@ export async function prepareSyntheticPptxInDataDir(
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.presentationml.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
+  <Default Extension="wav" ContentType="audio/wav"/>
   <Default Extension="png" ContentType="image/png"/>
   <Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>
   <Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>
@@ -232,12 +237,20 @@ export async function prepareSyntheticPptxInDataDir(
     const slideNum = idx + 1;
     const rels: string[] = [];
     let picXml = '';
+    if (slide.backgroundAudio) {
+      rels.push('<Relationship Id="rIdAudio" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/audio" Target="../media/background.wav"/>');
+      picXml = `<p:pic>
+        <p:nvPicPr><p:cNvPr id="40" name="Background"/><p:cNvPicPr/><p:nvPr><a:audioFile r:link="rIdAudio"/></p:nvPr></p:nvPicPr>
+        <p:blipFill><a:stretch><a:fillRect/></a:stretch></p:blipFill>
+        <p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="457200" cy="457200"/></a:xfrm></p:spPr>
+      </p:pic>`;
+    }
     if (slide.withImage) {
       addedPng = true;
       rels.push(
         `<Relationship Id="rIdImg1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png"/>`,
       );
-      picXml = `<p:pic>
+      picXml += `<p:pic>
         <p:nvPicPr><p:cNvPr id="3" name="Img"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>
         <p:blipFill><a:blip r:embed="rIdImg1"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>
         <p:spPr>
@@ -263,7 +276,7 @@ export async function prepareSyntheticPptxInDataDir(
     entries.push({
       name: `ppt/slides/slide${slideNum}.xml`,
       data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main">
   <p:cSld>
     <p:spTree>
       <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
@@ -279,7 +292,8 @@ export async function prepareSyntheticPptxInDataDir(
       ${picXml}
     </p:spTree>
   </p:cSld>
-  ${buildClickTimingXml(slide.clickGroups ?? 0)}
+  ${slide.advanceMs === undefined ? '' : `<p:transition advTm="${slide.advanceMs}"${slide.transitionDurationMs === undefined ? '' : ` p14:dur="${slide.transitionDurationMs}"`}><p:fade/></p:transition>`}
+  ${buildClickTimingXml(slide.clickGroups ?? 0, slide.backgroundAudio === true)}
 </p:sld>`,
     });
 
@@ -295,6 +309,27 @@ export async function prepareSyntheticPptxInDataDir(
   if (addedPng) {
     entries.push({ name: 'ppt/media/image1.png', data: createMinimalPngBuffer() });
   }
+  if (slides.some((slide) => slide.backgroundAudio)) {
+    const wav = Buffer.alloc(44 + 8000);
+    wav.write('RIFF');
+    wav.writeUInt32LE(wav.length - 8, 4);
+    wav.write('WAVEfmt ', 8);
+    wav.writeUInt32LE(16, 16);
+    wav.writeUInt16LE(1, 20);
+    wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(8000, 24);
+    wav.writeUInt32LE(8000, 28);
+    wav.writeUInt16LE(1, 32);
+    wav.writeUInt16LE(8, 34);
+    wav.write('data', 36);
+    wav.writeUInt32LE(8000, 40);
+    let sample = 7;
+    for (let i = 44; i < wav.length; i += 1) {
+      sample = (Math.imul(sample, 1664525) + 1013904223) >>> 0;
+      wav[i] = 120 + (sample >>> 28);
+    }
+    entries.push({ name: 'ppt/media/background.wav', data: wav });
+  }
 
   const privatePptxDir = path.join(dataDir, 'private', 'pptx');
   fs.mkdirSync(privatePptxDir, { recursive: true });
@@ -305,7 +340,7 @@ export async function prepareSyntheticPptxInDataDir(
   const prep = await preparePptxPackage({ dataDir, sourceFile: sourceFileName });
   if (prep.status !== 'READY' || !prep.manifest) {
     throw new Error(
-      `Failed to prepare synthetic PPTX fixture: status=${prep.status}, errors=${JSON.stringify(prep.errors)}`,
+      `Failed to prepare synthetic PPTX fixture: status=${prep.status}, code=${prep.code}, message=${prep.message}`,
     );
   }
   return {

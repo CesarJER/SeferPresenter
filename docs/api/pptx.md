@@ -2,13 +2,10 @@
 
 Fecha: 2026-11-12. Contrato de paquete: versión 1.
 
-Estado actualizado el 2026-11-28: P1, la integración P2 manual y silenciosa y
-la autoría P3 de rangos, exclusiones y división
-están implementados. Los [tipos portables](../../src/types/pptx.ts) se conectan
-a Slide, validadores, navegación y renderizadores. La aceptación visual y de
-dispositivos reales sigue pendiente; P4 y PDF no están habilitados.
-Las secciones siguientes conservan el contrato objetivo e identifican la
-entrega correspondiente; no todas sus capacidades están disponibles en P2.
+Estado al 2026-11-29. P1–P3 ofrecen preparación, navegación manual y autoría.
+P4 incorpora temporizado para paquetes compatibles y la selección de fondo
+independiente o vinculado. La aceptación visual y de dispositivos reales
+corresponde a P5. PDF queda aplazado.
 
 La base inspeccionada es `d10f541d7f13855d9e6ab4efb4e8f8b7d6a243f4`.
 P0 concreta el contrato PDF/PPTX v0.5 y su relevo de 2026-11-12. Se conserva
@@ -44,7 +41,9 @@ El manifiesto se carga por paquete, sin recargarlo por cada cambio de rango.
 La autoría actualiza el borrador existente. Guardar usa el recorrido actual del
 catálogo, ETag e `If-Match`; un conflicto 412 no se reintenta sobrescribiendo.
 No se crea otra API de guardado. Los paquetes preparados permanecen inmutables.
-El modo temporizado y ambos roles de audio siguen pendientes de P4.
+Elegir «Usar tiempos grabados de este paquete» acepta el mapa del paquete
+referenciado por ese bloque. Las correcciones de tiempos siguen requiriendo
+aceptación en el perfil de preparación antes de que aparezca esa opción.
 
 ## Paquete inmutable
 
@@ -123,7 +122,9 @@ Si falla la limpieza de staging o la liberación del bloqueo, la operación aña
 un aviso explícito a sus diagnósticos, sin modificar el manifiesto inmutable ni
 convertir una publicación ya comprometida en un supuesto error sin efectos.
 
-El preparador actual es `1.0.1`. Caché y registro de P2 rechazan paquetes de
+El preparador actual es `1.0.2`. Corrige la duración por defecto de transición
+y desactiva reloj y comandos multimedia nativos antes de iniciar el visor.
+Caché y registro rechazan paquetes de
 otras versiones, incluso con hashes correctos: deben prepararse de nuevo desde
 el original para aplicar el saneamiento vigente. Esto crea otro paquete;
 no modifica ni elimina el anterior y no cambia sus referencias en el catálogo.
@@ -152,12 +153,12 @@ comunes `id`, `label`, `lines` y `background` siguen el contrato de Slide;
 | `packageId` | Paquete exacto del registro, íntegro y de versión soportada. |
 | `range.first`, `range.last` | Paradas presentes; extremos inclusivos en el orden de `manifest.stops`, primero ≤ último. |
 | `excludedStops` | Paradas nativas únicas del interior del rango, editables en P3. No excluir extremos ni alterar el modelo nativo. Cliente y servidor rechazan duplicados, destinos inexistentes y exclusiones fuera del rango. |
-| `playback` | `manual` exige capacidad manual. `timed` exige mapa completo y aceptación explícita del operador para esta versión del paquete. P2 ofrece solo manual. |
-| `background` | `none`, `independent` o `linked` con una ocurrencia de fondo válida. P2 ofrece `none` y preview muda; el transporte de audio corresponde a P4. |
+| `playback` | `manual` exige capacidad manual. `timed` exige mapa completo y aceptación explícita del operador para esta versión del paquete. P4 reserva vídeo incrustado para el modo manual. |
+| `background` | `none`, `independent` o `linked` con una ocurrencia de fondo válida. `linked` requiere temporizado. |
 
-La primera integración P2 selecciona poses estables y mantiene el audio PPTX
-silenciado. No anuncia reproducción temporizada de movimientos ni audio de
-objetos antes de P4; no debe permitir que el autoplay nativo los active.
+En manual y en la previsualización se seleccionan poses estables con audio
+PPTX silenciado. En temporizado, Control inicia el transporte desde el bloque
+seleccionado y conserva sus controles de selección directa.
 
 Los generadores de pasos cliente y servidor recibirán el mismo manifiesto validado
 desde su registro de paquetes; se expanden rango y exclusiones en el orden de
@@ -213,8 +214,14 @@ fondo activo en la sesión:
 
 - `none`: no inicia fondo; los objetos conservan su papel propio.
 - `independent`: el audio general mantiene su transporte; un salto PPTX no lo busca.
-- `linked`: el host externaliza solo esa ocurrencia y la vincula al transporte PPTX.
-  Los otros usos del mismo recurso no se silencian.
+- `linked`: el host reproduce la ocurrencia de fondo vinculada al transporte PPTX.
+  Los otros usos del mismo recurso se reproducen como ocurrencias de objeto.
+
+El adaptador mantiene silenciados los comandos multimedia del motor y reproduce
+las ocurrencias lineales aceptadas de ambos roles con el mismo reloj. Cada
+ocurrencia posee su propio elemento de audio. Al entrar en fondo vinculado,
+el servidor detiene el audio general y reserva el fondo hasta salir del ámbito.
+La escucha PPTX de Presenter y Audience se puede silenciar localmente.
 
 La posición vinculada en ms es `resourceOffsetMs + pptxPositionMs - startMs`.
 Antes de `startMs` y después de `endMs` hay silencio; un rango intermedio conserva
@@ -233,17 +240,23 @@ Una salida, hueco, cambio de paquete/políticas o sesión crea otro ámbito.
 correlaciona imagen, transporte y audio derivados. Ninguno concede autorización.
 
 En manual `transport` es `null`. P4 añade un transporte PPTX con posición base,
-ancla servidor, versión y estado, reutilizando el cálculo de timeline y reloj
+ancla servidor, versión, estado, límite y pose final, reutilizando el cálculo de timeline y reloj
 existentes. Velocidad fija 1 y sin bucle implícito. No usar elementos audio como
 reloj maestro, no emitir frames/ticks en snapshots ni crear otro canal o sesión.
 El fondo independiente conserva el transporte general de audio; el vinculado y
 los objetos derivan de la única ancla PPTX, sin otra copia que los gobierne.
 
-P4 incorporará `PPTX_TRANSPORT` a RemoteCommandPayload con PLAY/PAUSE/STOP,
+P4 incorpora `PPTX_TRANSPORT` a RemoteCommandPayload con PLAY/PAUSE/STOP,
 instancia y versión esperada, bajo la misma autorización y reducer. Los saltos
 siguen entrando por SELECT_STEP. Una acción de instancia o versión vieja falla
 sin mutar estado. Stop vuelve al inicio del rango y queda detenido. Un salto
-conserva play/pause; al acabar el último rango se mantiene la imagen final.
+conserva play/pause. Play desde el inicio fuente incluye su preámbulo. El
+recorrido automático cruza bloques contiguos compatibles con la misma ancla,
+y mantiene la última imagen al alcanzar el límite. Al final fuente, conserva
+la espera final del mapa. Al principio y final del audio puede haber silencio.
+El servidor publica cambios de parada o transporte, nunca frames. Los
+snapshots completos de cliente no pueden instalar ni sustituir un transporte
+PPTX. Mientras el bloque es temporizado, el reloj general no selecciona pasos.
 
 Pausa estable: inmediata. Durante movimiento: el servidor calcula la siguiente
 frontera estable común y publica `pendingPause` con posición y tiempo servidor.
@@ -258,7 +271,7 @@ instancia, operación y paquete vigentes invalidan cargas y callbacks antiguos.
 Una reconexión toma el snapshot, no una cola histórica de clics. En pose estable
 se reconstruye el estado acumulado. Durante movimiento puede congelar una pose
 y converger al final común: **no continúa exactamente el tramo intermedio**.
-La UI debe mostrar esa limitación; carga, autoplay y error locales no cambian
+La UI muestra esa limitación; carga, autoplay y error locales no cambian
 la selección canónica. La correlación del transporte va dentro del mismo snapshot,
 evitando una carrera entre una selección nueva y una timeline anterior.
 
@@ -283,8 +296,10 @@ del HTML. No copiar el servidor ni accesos internos del laboratorio.
 Context7 cubre la API pública actual, sin garantizar esta revisión. P0 contrastó
 la copia fijada de README, package.json, LICENSE y `src/runtime/player.js`:
 `seek` recibe grupos completados y el tiempo opcional congela una pose; no ofrece
-un contrato de reanudación intermedia exacta. Mantener el adaptador acotado y
-documentar cualquier límite de control pasivo en la aceptación de P2.
+un contrato de reanudación intermedia exacta. P4 adapta `render`,
+`previewTransition` y `renderTransition` de esa revisión y sustituye su
+planificación autónoma. La evaluación de poses y transiciones sigue siendo
+del motor. Verificar esta interfaz al cambiar la revisión.
 
 | Entrega | Checks de aceptación, con fixtures sintéticos/raíces temporales |
 | --- | --- |

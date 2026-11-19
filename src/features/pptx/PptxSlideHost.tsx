@@ -10,6 +10,8 @@ import {
   validatePptxProjectionStateValue,
 } from '../../utils/pptxValidation';
 import { fetchPublicPptxManifest } from './pptxPackagesApi';
+import { PptxTimedPlayback } from './PptxTimedPlayback';
+import type { NativeTimedPlayer } from './pptxTimedPlayer';
 
 export type PptxHostStatus =
   | 'loading'
@@ -36,6 +38,7 @@ export interface PptxSlideHostProps {
   isPreview?: boolean;
   requireProjectionState?: boolean;
   className?: string;
+  serverNow?: () => number;
 }
 
 interface HostFailureState {
@@ -87,6 +90,7 @@ const PptxSlideHost: React.FC<PptxSlideHostProps> = ({
   isPreview = false,
   requireProjectionState = false,
   className = '',
+  serverNow = Date.now,
 }) => {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -97,6 +101,7 @@ const PptxSlideHost: React.FC<PptxSlideHostProps> = ({
   const [manifestError, setManifestError] = useState<HostFailureState | null>(null);
   const [iframeLoadedKey, setIframeLoadedKey] = useState<string | null>(null);
   const [runtimeFailure, setRuntimeFailure] = useState<HostFailureState | null>(null);
+  const [timedMuted, setTimedMuted] = useState(false);
 
   const blockValidation = useMemo(() => {
     if (slide.type !== 'pptx' || !slide.pptx) {
@@ -109,6 +114,7 @@ const PptxSlideHost: React.FC<PptxSlideHostProps> = ({
 
   const validBlock = blockValidation.ok ? slide.pptx! : null;
   const packageId = validBlock?.packageId ?? null;
+  const timed = !isPreview && validBlock?.playback === 'timed' && pptxState?.slideId === slide.id ? pptxState.transport : null;
   const pptxStateErrors = useMemo(() => {
     if (pptxState === null || pptxState === undefined) return [] as string[];
     const errors: string[] = [];
@@ -185,6 +191,9 @@ const PptxSlideHost: React.FC<PptxSlideHostProps> = ({
   }, [pptxState, validBlock, slide.id, isPreview]);
 
   const iframeInstanceKey = packageId ? `${packageId}:${effectiveInstanceId}` : '';
+  const onTimedError = useCallback((error: unknown) => {
+    setRuntimeFailure({ status: 'error', title: 'Error en reproducción PPTX', detail: error instanceof Error ? error.message : 'Error en el motor temporizado' });
+  }, []);
 
   useEffect(() => {
     lastAppliedStopKeyRef.current = null;
@@ -307,6 +316,7 @@ const PptxSlideHost: React.FC<PptxSlideHostProps> = ({
   }, []);
 
   useEffect(() => {
+    if (timed) return;
     if (!iframeInstanceKey || iframeLoadedKey !== iframeInstanceKey) return;
     if (!stateCheck.resolvedStop || !iframeRef.current) return;
     if (targetStopKey && lastAppliedStopKeyRef.current === targetStopKey) return;
@@ -320,6 +330,7 @@ const PptxSlideHost: React.FC<PptxSlideHostProps> = ({
     iframeLoadedKey,
     stateCheck.resolvedStop,
     targetStopKey,
+    timed,
   ]);
 
   useEffect(() => {
@@ -386,6 +397,7 @@ const PptxSlideHost: React.FC<PptxSlideHostProps> = ({
     const entry = manifest.entryPath.replace(/^\/+/, '');
     return `/pptx/packages/${encodeURIComponent(packageId)}/${entry}`;
   }, [manifest, packageId, activeFailure]);
+  const player = isFrameReady && timed ? (iframeRef.current?.contentWindow as PptxIframeWindow | null)?.pptxPlayer : null;
 
   return (
     <div
@@ -419,6 +431,11 @@ const PptxSlideHost: React.FC<PptxSlideHostProps> = ({
             isFrameReady ? 'opacity-100' : 'opacity-0'
           }`}
         />
+      )}
+      {player && timed && manifest && validBlock && stateCheck.resolvedStop && (
+        <PptxTimedPlayback key={iframeInstanceKey} player={player as NativeTimedPlayer} manifest={manifest}
+          transport={timed} stop={stateCheck.resolvedStop} policy={validBlock.background} serverNow={serverNow} onError={onTimedError}
+          muted={timedMuted} onToggleMute={() => setTimedMuted((muted) => !muted)} />
       )}
 
       {/* Passive shield blocking any click, touch, selection, drag, or context menu inside the iframe */}

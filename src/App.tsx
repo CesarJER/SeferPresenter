@@ -162,10 +162,11 @@ function App() {
 
   const applyStepIndex = useCallback((idx: number) => {
     if (idx < 0 || idx >= steps.length) return;
+    const step = steps[idx];
+    if (pptxStateRef.current?.transport || currentPresentationRef.current?.slides[step.slideIndex]?.pptx?.playback === 'timed') return;
     setCurrentStepIndex(idx);
 
     const prevSlideIdx = currentSlideIndexRef.current;
-    const step = steps[idx];
     if (step.slideIndex !== prevSlideIdx) {
       setCurrentSlideIndex(step.slideIndex);
     }
@@ -586,6 +587,7 @@ function App() {
   handleScriptureArrowNavRef.current = handleScriptureArrowNav;
 
   const handleSelectPresentationAndSlide = useCallback((p: Presentation | null, idx: number, direction: 'forward' | 'backward' = 'forward', targetVerse?: string) => {
+    if (pptxStateRef.current?.transport || p?.slides[idx]?.pptx?.playback === 'timed') return;
     const normalizedPresentation = p ? normalizePresentation(p) : null;
     const prevSlideIdx = currentSlideIndexRef.current;
     setCurrentPresentation(normalizedPresentation);
@@ -621,6 +623,7 @@ function App() {
             appModeRef.current === 'slides' ? pptxStateRef.current : null,
             normalizedPresentation, prevSlideIdx, idx, resolvedStep.stop, pptxManifests,
             currentPresentationRef.current?.id ?? null,
+            currentPresentationRef.current?.slides[prevSlideIdx]?.pptx,
           )
         : null;
     pptxStateRef.current = nextPptxState;

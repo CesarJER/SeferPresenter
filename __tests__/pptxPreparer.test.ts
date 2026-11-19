@@ -1855,14 +1855,14 @@ describe('P1 PPTX Preparer & Manifest Contract', () => {
     expect(brokenRes.code).toBe('ENGINE_INSTALLATION_INVALID')
   })
 
-  it('rejects correctly hashed legacy packages in the cache and P2 registry without modifying their bytes', async () => {
+  it.each(['1.0.0', '1.0.1'])('rejects correctly hashed legacy package %s without modifying its bytes', async (version) => {
     const dataDir = makeTempDataDir()
     const source = buildSyntheticPptxBuffer({ slides: [{ title: 'Versioned source' }] })
     const sourceFile = writeSourcePptx(dataDir, 'versioned.pptx', source)
     const current = await preparePptxPackage({ dataDir, sourceFile })
     expect(current.status).toBe('READY')
     const legacy = structuredClone(current.manifest!) as PptxPackageManifest
-    legacy.preparation.preparerVersion = '1.0.0'
+    legacy.preparation.preparerVersion = version
     const legacyHtml = Buffer.from('<!doctype html><script>globalThis.LEGACY_AUDIT_MARKER=1</script>')
     legacy.files = [{ path: 'index.html', sha256: sha256Hex(legacyHtml), byteLength: legacyHtml.length }]
     legacy.packageId = computeManifestPackageId(legacy)
