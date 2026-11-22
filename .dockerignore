@@ -21,3 +21,9 @@
 !static/**
 !examples/
 !examples/**
+!modules/pptx/package.json
+!modules/pptx/package-lock.json
+!modules/pptx/index.mjs
+!modules/pptx/manifest.mjs
+!modules/pptx/preparer.mjs
+!modules/pptx/THIRD_PARTY_NOTICES.md

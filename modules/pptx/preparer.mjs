@@ -2164,7 +2164,17 @@ const collectEngineDiagnostics = (pres) => {
 }
 
 const injectHostHardeningIntoHtml = (rawHtml, expectedPlayerScript) => {
-  const scriptDigestBase64 = createHash('sha256').update(expectedPlayerScript, 'utf8').digest('base64')
+  const playerScriptMatch = /<script>([\s\S]*?)<\/script>/i.exec(rawHtml)
+  if (
+    !playerScriptMatch ||
+    (playerScriptMatch[1] !== expectedPlayerScript && playerScriptMatch[1] !== `${expectedPlayerScript}\n`)
+  ) {
+    throw new PptxPreparationError(
+      'UNSAFE_HTML_STRUCTURE',
+      'Rendered HTML does not contain the expected player script block',
+    )
+  }
+  const scriptDigestBase64 = createHash('sha256').update(playerScriptMatch[1], 'utf8').digest('base64')
   const cspMeta =
     `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; media-src 'self'; font-src data:; style-src 'unsafe-inline'; script-src 'sha256-${scriptDigestBase64}';">`
   let html = rawHtml.replace('<meta charset="utf-8">', `<meta charset="utf-8">\n${cspMeta}`)
@@ -2206,6 +2216,12 @@ export const verifySanitizedHtml = (html, { packageId = null, expectedPlayerScri
 
   if (expectedPlayerScript !== null && playerScriptMatch[1] !== `${expectedPlayerScript}\n` && playerScriptMatch[1] !== expectedPlayerScript) {
     throw new PptxPreparationError('UNSAFE_HTML_STRUCTURE', 'Player runtime script does not match trusted digest')
+  }
+
+  const cspMatch = /<meta\s+http-equiv=["']Content-Security-Policy["']\s+content="([^"]+)"/i.exec(html)
+  const expectedScriptDigest = createHash('sha256').update(playerScriptMatch[1], 'utf8').digest('base64')
+  if (!cspMatch || !cspMatch[1].includes(`'sha256-${expectedScriptDigest}'`)) {
+    throw new PptxPreparationError('UNSAFE_HTML_STRUCTURE', 'CSP script-src hash does not match literal player script')
   }
 
   const strippedMarkup = html
@@ -2437,7 +2453,7 @@ const buildPptxPackage = async ({
     if (fs.existsSync(processingIndexPath)) {
       const cacheIndex = readJsonOrDefault(processingIndexPath, { schemaVersion: 1, entries: {} })
       const cachedEntry = cacheIndex?.entries?.[cacheKey]
-      if (cachedEntry && typeof cachedEntry.packageId === 'string') {
+      if (typeof cachedEntry?.sourceName === 'string' && typeof cachedEntry.packageId === 'string') {
         try {
           const verifiedManifest = verifyPublishedPptxPackage({
             dataDir: resolvedDataDir,
@@ -2746,7 +2762,7 @@ const buildPptxPackage = async ({
   }
 }
 
-const publishPptxPackage = async ({ dataDir, profile, prepared }) => {
+const publishPptxPackage = async ({ dataDir, sourceName, profile, prepared }) => {
   const { manifest, packageId, sourceSha256, cacheKey, preparationDescriptor, htmlBytes,
     proposedTiming, rawEngineDiagnostics } = prepared
   const assetBytesBySha = new Map(prepared.assets)
@@ -2788,7 +2804,7 @@ const publishPptxPackage = async ({ dataDir, profile, prepared }) => {
     if (fs.existsSync(processingIndexPath)) {
       const recheckIndex = readJsonOrDefault(processingIndexPath, { schemaVersion: 1, entries: {} })
       const recheckEntry = recheckIndex?.entries?.[cacheKey]
-      if (recheckEntry && recheckEntry.packageId === packageId) {
+      if (recheckEntry?.packageId === packageId && typeof recheckEntry.sourceName === 'string') {
         try {
           const verifiedManifest = verifyPublishedPptxPackage({
             dataDir: resolvedDataDir,
@@ -2846,6 +2862,7 @@ const publishPptxPackage = async ({ dataDir, profile, prepared }) => {
       cacheKey,
       packageId,
       sourceSha256,
+      sourceName,
       preparation: preparationDescriptor,
     }
 
@@ -3130,7 +3147,7 @@ export const preparePptxPackage = async ({
     })
     : await buildPptxPackage({ dataDir, sourceFile, profile, moduleRoot })
   if (prepared.status !== 'PREPARED') return prepared
-  return publishPptxPackage({ dataDir, profile, prepared })
+  return publishPptxPackage({ dataDir, sourceName: path.basename(sourceFile), profile, prepared })
 }
 
 if (!isMainThread && workerData && workerData.kind === 'pptx-prepare-worker') {

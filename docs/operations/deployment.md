@@ -180,6 +180,34 @@ administrativas y WebSocket privilegiado quedan protegidos con Basic Auth.
 variable no fue definida; no use ese opt-out para un despliegue expuesto.
 
 
+## Preparar presentaciones PPTX en Docker
+
+La imagen del servicio `app` incluye el [módulo PPTX](../api/pptx.md) y su motor
+fijado por el lockfile propio. Los originales se colocan en `private/pptx/` bajo
+`SEFER_DATA_DIR`. La preparación escribe el paquete de proyección en `public/pptx/`
+y deja el original y el informe detallado en la parte privada.
+
+Con el stack iniciado, sustituya `ejemplo.pptx` por el nombre relativo del
+original. Ejemplo en PowerShell desde el proyecto Compose en uso.
+
+```powershell
+@'
+import { preparePptxPackage } from './modules/pptx/index.mjs'
+
+const { status, code, message, packageId } = await preparePptxPackage({
+  dataDir: process.env.SEFER_DATA_DIR,
+  sourceFile: process.argv[2],
+})
+console.log({ status, code, message, packageId })
+if (status !== 'READY') process.exitCode = 1
+'@ | docker compose exec -T app node - ejemplo.pptx
+```
+
+Cuando devuelva `READY`, recargue los paquetes en la vista Tabla del editor y
+añada un bloque PPTX con el paquete preparado. La reproducción temporizada
+requiere un mapa de tiempos aceptado. Regenere los paquetes de preparadores
+anteriores desde sus originales y actualice los bloques que los referencien.
+
 ## Privacidad local, documento legal y logs
 
 - El Git privado anidado `SEFER_DATA_DIR/legal/` contiene publicaciones

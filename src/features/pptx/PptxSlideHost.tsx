@@ -417,7 +417,7 @@ const PptxSlideHost: React.FC<PptxSlideHostProps> = ({
     >
       {iframeSrc && (
         <iframe
-          key={iframeInstanceKey}
+          key={`iframe:${iframeInstanceKey}`}
           ref={iframeRef}
           src={iframeSrc}
           title={slide.label ? `PPTX ${slide.label}` : 'Proyección PPTX'}
@@ -433,7 +433,7 @@ const PptxSlideHost: React.FC<PptxSlideHostProps> = ({
         />
       )}
       {player && timed && manifest && validBlock && stateCheck.resolvedStop && (
-        <PptxTimedPlayback key={iframeInstanceKey} player={player as NativeTimedPlayer} manifest={manifest}
+        <PptxTimedPlayback key={`timed:${iframeInstanceKey}`} player={player as NativeTimedPlayer} manifest={manifest}
           transport={timed} stop={stateCheck.resolvedStop} policy={validBlock.background} serverNow={serverNow} onError={onTimedError}
           muted={timedMuted} onToggleMute={() => setTimedMuted((muted) => !muted)} />
       )}

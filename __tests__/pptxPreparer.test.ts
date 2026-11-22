@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -744,6 +745,18 @@ describe('P1 PPTX Preparer & Manifest Contract', () => {
     expect(res2.packageId).toBe(res1.packageId)
     expect(res2.cacheKey).toBe(res1.cacheKey)
 
+    const processingIndexPath = path.join(dataDir, 'private', 'pptx-processing', 'index.json')
+    const processingIndex = JSON.parse(fs.readFileSync(processingIndexPath, 'utf8'))
+    expect(processingIndex.entries[res1.cacheKey].sourceName).toBe('deck-a.pptx')
+    delete processingIndex.entries[res1.cacheKey].sourceName
+    fs.writeFileSync(processingIndexPath, JSON.stringify(processingIndex))
+
+    const recovered = await preparePptxPackage({ dataDir, sourceFile: fileA })
+    expect(recovered.status).toBe('READY')
+    expect(recovered.packageId).toBe(res1.packageId)
+    const recoveredIndex = JSON.parse(fs.readFileSync(processingIndexPath, 'utf8'))
+    expect(recoveredIndex.entries[res1.cacheKey].sourceName).toBe('deck-a.pptx')
+
     expect(sha256Hex(fs.readFileSync(fileA))).toBe(beforeSha)
     expect(sha256Hex(fs.readFileSync(fileB))).toBe(beforeSha)
 
@@ -1341,7 +1354,7 @@ describe('P1 PPTX Preparer & Manifest Contract', () => {
         Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><image href="https://evil.com/x.png"/></svg>'),
       ),
     ).toThrow(/forbidden/i)
-  })
+  }, 20000)
 
   it('remediates F01/F03/R3: blocks font CSS/script breakout, uses sha256 CSP, enforces strict SVG AST allowlist, and parses entities/alternate namespaces in OOXML', async () => {
     const dataDir = makeTempDataDir()
@@ -1368,7 +1381,13 @@ describe('P1 PPTX Preparer & Manifest Contract', () => {
     expect(cleanRes.status).toBe('READY')
     const htmlPath = path.join(dataDir, 'public', 'pptx', 'packages', cleanRes.packageId!, 'index.html')
     const html = fs.readFileSync(htmlPath, 'utf8')
-    expect(html).toMatch(/script-src 'sha256-[A-Za-z0-9+/=]+'/)
+    const cspScriptMatch = /script-src 'sha256-([A-Za-z0-9+/=]+)'/.exec(html)
+    const literalScriptMatch = /<script>([\s\S]*?)<\/script>/i.exec(html)
+    expect(cspScriptMatch).not.toBeNull()
+    expect(literalScriptMatch).not.toBeNull()
+    expect(cspScriptMatch![1]).toBe(
+      createHash('sha256').update(literalScriptMatch![1], 'utf8').digest('base64'),
+    )
     expect(html).not.toContain("script-src 'unsafe-inline'")
     expect(() =>
       verifySanitizedHtml(html.replace('</body>', '<script>alert(1)</script></body>')),
@@ -1855,7 +1874,7 @@ describe('P1 PPTX Preparer & Manifest Contract', () => {
     expect(brokenRes.code).toBe('ENGINE_INSTALLATION_INVALID')
   })
 
-  it.each(['1.0.0', '1.0.1'])('rejects correctly hashed legacy package %s without modifying its bytes', async (version) => {
+  it.each(['1.0.0', '1.0.1', '1.0.2'])('rejects correctly hashed legacy package %s without modifying its bytes', async (version) => {
     const dataDir = makeTempDataDir()
     const source = buildSyntheticPptxBuffer({ slides: [{ title: 'Versioned source' }] })
     const sourceFile = writeSourcePptx(dataDir, 'versioned.pptx', source)

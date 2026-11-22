@@ -38,9 +38,15 @@ solapamiento o bloque de otro tipo intermedio inicia otra instancia; los saltos
 dentro de un bloque conservan instancia y buscan la coordenada nativa solicitada.
 El manifiesto se carga por paquete, sin recargarlo por cada cambio de rango.
 
-La autoría actualiza el borrador existente. Guardar usa el recorrido actual del
-catálogo, ETag e `If-Match`; un conflicto 412 no se reintenta sobrescribiendo.
+El editor carga los manifiestos de los bloques del borrador para verificar el
+paquete y habilitar la edición del rango antes de guardar. Al guardar se usa el
+recorrido actual del catálogo, con ETag e `If-Match`. El editor conserva el
+borrador ante un conflicto 412.
 No se crea otra API de guardado. Los paquetes preparados permanecen inmutables.
+Control muestra el nombre base del archivo desde el catálogo administrativo.
+El preparador lo registra como `sourceName` en el índice privado de preparación.
+Los paquetes anteriores sin nombre usan una etiqueta genérica. El identificador
+del paquete sigue siendo la referencia persistida en el catálogo.
 Elegir «Usar tiempos grabados de este paquete» acepta el mapa del paquete
 referenciado por ese bloque. Las correcciones de tiempos siguen requiriendo
 aceptación en el perfil de preparación antes de que aparezca esa opción.
@@ -97,6 +103,7 @@ Rutas previstas bajo la raíz de datos ya resuelta por el producto:
 private/pptx/                         originales, solo lectura al preparar
 private/pptx-processing/              staging, caché e informes privados
 public/pptx/packages/<packageId>/     manifest.json y files
+public/pptx/packages/index.json      índice de publicación del preparador
 public/pptx/assets/<sha256>.<ext>     recursos finales compartidos
 ```
 
@@ -122,8 +129,9 @@ Si falla la limpieza de staging o la liberación del bloqueo, la operación aña
 un aviso explícito a sus diagnósticos, sin modificar el manifiesto inmutable ni
 convertir una publicación ya comprometida en un supuesto error sin efectos.
 
-El preparador actual es `1.0.2`. Corrige la duración por defecto de transición
-y desactiva reloj y comandos multimedia nativos antes de iniciar el visor.
+El preparador actual es `1.0.3`. Corrige la duración por defecto de transición,
+desactiva reloj y comandos multimedia nativos antes de iniciar el visor y
+calcula el hash CSP `script-src` sobre el cuerpo literal del `<script>` final.
 Caché y registro rechazan paquetes de
 otras versiones, incluso con hashes correctos: deben prepararse de nuevo desde
 el original para aplicar el saneamiento vigente. Esto crea otro paquete;
@@ -283,6 +291,8 @@ PPTX2HTML consumido desde el archivo upstream de la revisión exacta
 reales al instalar; no basta fijar `1.0.0` ni una rama. Distribuir su licencia
 MIT y actualizar avisos al incorporar sus bytes. Sin dependencia en el núcleo,
 sin instalación automática al arrancar, sin fork ni evaluador paralelo.
+La imagen Docker incorpora el módulo al construirse con su lockfile propio.
+Consulte [preparar presentaciones PPTX en Docker](../operations/deployment.md#preparar-presentaciones-pptx-en-docker).
 
 El host de P2 carga bajo demanda el runtime de la misma revisión. Debe aislar
 HTML/estilos y desactivar navegación/teclado/gestos/autoplay propios. Preview
