@@ -300,6 +300,24 @@ const validateTelemetry = (telemetry, expectedType) => {
 
 const isNullableString = (value) => value === null || typeof value === 'string'
 
+const readBinaryBody = (req, maxBytes = 64 * 1024 * 1024) =>
+  new Promise((resolve, reject) => {
+    const chunks = []
+    let totalLength = 0
+    req.on('data', (chunk) => {
+      chunks.push(chunk)
+      totalLength += chunk.length
+      if (totalLength > maxBytes) {
+        const error = new Error('Body too large')
+        error.code = 'PAYLOAD_TOO_LARGE'
+        reject(error)
+        req.destroy()
+      }
+    })
+    req.on('end', () => resolve(Buffer.concat(chunks)))
+    req.on('error', reject)
+  })
+
 const readBody = (req, maxBytes = 5 * 1024 * 1024) =>
   new Promise((resolve, reject) => {
     const chunks = []
@@ -1205,8 +1223,45 @@ const handleApi = async (req, res, url) => {
   }
 
   if (url.pathname === '/api/pptx/packages' && req.method === 'GET') {
-    const result = await pptxRegistry.listPackages()
+    const result = await pptxRegistry.listPackages({ includeSourceNames: true })
+    res.setHeader('Cache-Control', 'no-store')
     sendJson(res, 200, result)
+    return true
+  }
+
+  if (url.pathname === '/api/pptx/prepare' && req.method === 'POST') {
+    try {
+      const body = JSON.parse(await readBody(req) || '{}')
+      const result = await pptxRegistry.prepareSourceFile(body.fileName)
+      if (!result.ok) {
+        sendJson(res, result.status || 422, { code: result.code, error: result.message })
+        return true
+      }
+      sendJson(res, 200, result)
+    } catch (err) {
+      sendJson(res, err instanceof SyntaxError ? 400 : 500, {
+        error: err instanceof SyntaxError ? 'Invalid JSON' : 'Unable to prepare PPTX file',
+      })
+    }
+    return true
+  }
+
+  if (url.pathname === '/api/pptx/upload' && req.method === 'POST') {
+    try {
+      const rawHeader = req.headers['x-file-name']
+      const encodedName = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader
+      const fileName = typeof encodedName === 'string' ? decodeURIComponent(encodedName) : ''
+      const buffer = await readBinaryBody(req, 64 * 1024 * 1024)
+      const result = await pptxRegistry.uploadAndPrepare({ fileName, buffer })
+      if (!result.ok) {
+        sendJson(res, result.status || 422, { code: result.code, error: result.message })
+        return true
+      }
+      sendJson(res, 200, result)
+    } catch (err) {
+      const status = err?.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400
+      sendJson(res, status, { error: err?.message || 'Unable to upload PPTX file' })
+    }
     return true
   }
 

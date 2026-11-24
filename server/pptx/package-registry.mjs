@@ -1,7 +1,18 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 import { checkPptxBlockCompatibility, PPTX_SHA256_PATTERN } from './contract.mjs'
+
+const MAX_PPTX_UPLOAD_BYTES = 64 * 1024 * 1024
+
+const isValidSourceFileName = (fileName) => {
+  if (typeof fileName !== 'string') return false
+  const trimmed = fileName.trim()
+  if (!trimmed || trimmed.length > 180) return false
+  if (trimmed === '.' || trimmed === '..' || /[/\\\u0000-\u001f\u007f]/.test(trimmed)) return false
+  return /\.pptx$/i.test(trimmed)
+}
 
 const PACKAGE_ROUTE_RE = /^\/pptx\/packages\/([a-f0-9]{64})\/(.+)$/
 const ASSET_ROUTE_RE = /^\/pptx\/assets\/([a-f0-9]{64})\.([a-z0-9]{1,16})$/
@@ -10,8 +21,9 @@ const PPTX_DOCUMENT_CSP =
   "frame-ancestors 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
 const PPTX_STATIC_CSP = "default-src 'none'; frame-ancestors 'none'"
 
-const summarizeManifest = (manifest) => ({
+const summarizeManifest = (manifest, sourceName) => ({
   packageId: manifest.packageId,
+  sourceName,
   sourceSha256: manifest.sourceSha256,
   entryPath: manifest.entryPath,
   viewport: manifest.viewport,
@@ -24,6 +36,25 @@ const summarizeManifest = (manifest) => ({
   preparation: manifest.preparation,
 })
 
+const readPackageSourceNames = (dataDir) => {
+  const names = new Map()
+  try {
+    const indexPath = path.join(fs.realpathSync(dataDir), 'private', 'pptx-processing', 'index.json')
+    if (!fs.lstatSync(indexPath).isFile() || fs.realpathSync(indexPath) !== indexPath) return names
+
+    const { entries } = JSON.parse(fs.readFileSync(indexPath, 'utf8'))
+    for (const entry of Object.values(entries ?? {})) {
+      const { packageId, sourceName } = entry ?? {}
+      if (typeof packageId !== 'string' || !PPTX_SHA256_PATTERN.test(packageId)) continue
+      if (typeof sourceName !== 'string' || !sourceName.trim() || /[/\\]/.test(sourceName)) continue
+      names.set(packageId, sourceName)
+    }
+  } catch {
+    // Older and unavailable private indexes leave the package usable without a name.
+  }
+  return names
+}
+
 const classifyPackageError = (error) => {
   const message = error?.message || 'Invalid PPTX package'
   if (/not found|missing manifest\.json/i.test(message)) {
@@ -35,7 +66,9 @@ const classifyPackageError = (error) => {
 export const createPptxPackageRegistry = ({ dataDir, moduleDir }) => {
   if (!dataDir) throw new Error('dataDir is required for PPTX package registry')
   const manifestModulePath = moduleDir ? path.join(moduleDir, 'manifest.mjs') : null
+  const preparerModulePath = moduleDir ? path.join(moduleDir, 'preparer.mjs') : null
   let cachedModule = null
+  let cachedPreparerModule = null
   const knownAssetOwners = new Map()
 
   const loadManifestModule = async () => {
@@ -141,7 +174,180 @@ export const createPptxPackageRegistry = ({ dataDir, moduleDir }) => {
     return verifyPackageSync(packageId)
   }
 
-  const listPackages = async () => {
+  const loadPreparerModule = async () => {
+    const availability = await loadManifestModule()
+    if (!availability.available) return availability
+    if (!preparerModulePath || !fs.existsSync(preparerModulePath)) {
+      cachedPreparerModule = null
+      return {
+        available: false,
+        status: 'UNAVAILABLE',
+        reason: 'PPTX_MODULE_UNAVAILABLE',
+        message: 'Optional PPTX preparer module is not installed',
+        api: null,
+      }
+    }
+    try {
+      const stat = fs.lstatSync(preparerModulePath)
+      if (!stat.isFile() || stat.isSymbolicLink()) {
+        cachedPreparerModule = null
+        return {
+          available: false,
+          status: 'ERROR',
+          reason: 'PPTX_MODULE_INVALID',
+          message: 'PPTX preparer module must be a real file',
+          api: null,
+        }
+      }
+      if (!cachedPreparerModule || cachedPreparerModule.path !== preparerModulePath || cachedPreparerModule.mtimeMs !== stat.mtimeMs) {
+        const mod = await import(`${pathToFileURL(preparerModulePath).href}?t=${stat.mtimeMs}`)
+        cachedPreparerModule = { path: preparerModulePath, mtimeMs: stat.mtimeMs, api: mod }
+      }
+      return {
+        available: true,
+        status: 'AVAILABLE',
+        reason: null,
+        message: null,
+        api: cachedPreparerModule.api,
+      }
+    } catch (error) {
+      cachedPreparerModule = null
+      return {
+        available: false,
+        status: 'ERROR',
+        reason: 'PPTX_MODULE_LOAD_FAILED',
+        message: error?.message || 'Failed to load PPTX preparer module',
+        api: null,
+      }
+    }
+  }
+
+  const listSourceFiles = async (verifiedPackageIds = null) => {
+    const sourcesRoot = path.resolve(dataDir, 'private', 'pptx')
+    if (!fs.existsSync(sourcesRoot)) return []
+    const rootStat = fs.lstatSync(sourcesRoot)
+    if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) return []
+
+    const sourceNames = readPackageSourceNames(dataDir)
+    const packageIdBySourceName = new Map()
+    for (const [packageId, sourceName] of sourceNames.entries()) {
+      if (verifiedPackageIds ? verifiedPackageIds.has(packageId) : (await verifyPackage(packageId)).ok) {
+        packageIdBySourceName.set(sourceName, packageId)
+      }
+    }
+
+    const sources = []
+    const entries = fs.readdirSync(sourcesRoot, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))
+    for (const entry of entries) {
+      if (!isValidSourceFileName(entry.name) || entry.isSymbolicLink()) continue
+      const fullPath = path.join(sourcesRoot, entry.name)
+      try {
+        const stat = fs.lstatSync(fullPath)
+        if (!stat.isFile() || stat.isSymbolicLink()) continue
+        sources.push({
+          fileName: entry.name,
+          sizeBytes: stat.size,
+          mtimeMs: Math.round(stat.mtimeMs),
+          preparedPackageId: packageIdBySourceName.get(entry.name) ?? null,
+        })
+      } catch {
+        // Ignore unreadable entries.
+      }
+    }
+    return sources
+  }
+
+  const prepareSourceFile = async (fileName) => {
+    if (!isValidSourceFileName(fileName)) {
+      return { ok: false, status: 400, code: 'PPTX_SOURCE_INVALID_NAME', message: 'Invalid PPTX file name' }
+    }
+    const cleanName = fileName.trim()
+    const preparer = await loadPreparerModule()
+    if (!preparer.available || typeof preparer.api?.preparePptxPackage !== 'function') {
+      return {
+        ok: false,
+        status: 503,
+        code: preparer.reason || 'PPTX_MODULE_UNAVAILABLE',
+        message: preparer.message || 'Optional PPTX module is not available',
+      }
+    }
+    const sourcesRoot = path.resolve(dataDir, 'private', 'pptx')
+    const availability = await loadManifestModule()
+    const resolvedSource = availability.api?.resolvePathInsideRoot?.(sourcesRoot, cleanName)
+    if (!resolvedSource || !fs.existsSync(resolvedSource)) {
+      return { ok: false, status: 404, code: 'PPTX_SOURCE_NOT_FOUND', message: `PPTX source file not found: ${cleanName}` }
+    }
+    const stat = fs.lstatSync(resolvedSource)
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      return { ok: false, status: 400, code: 'PPTX_SOURCE_INVALID', message: 'PPTX source must be a real file' }
+    }
+
+    try {
+      const result = await preparer.api.preparePptxPackage({
+        dataDir,
+        sourceFile: resolvedSource,
+        moduleRoot: moduleDir,
+      })
+      if (result?.status !== 'READY' || !result.manifest) {
+        return {
+          ok: false,
+          status: result?.status === 'MODULE_UNAVAILABLE' ? 503 : 422,
+          code: result?.code || 'PPTX_PREPARE_FAILED',
+          message: result?.message || 'Failed to prepare PPTX package',
+        }
+      }
+      recordAssetOwners(result.manifest)
+      return {
+        ok: true,
+        fileName: cleanName,
+        package: summarizeManifest(result.manifest, cleanName),
+      }
+    } catch (error) {
+      return {
+        ok: false,
+        status: 422,
+        code: error?.code || 'PPTX_PREPARE_FAILED',
+        message: error?.message || 'Failed to prepare PPTX package',
+      }
+    }
+  }
+
+  const uploadAndPrepare = async ({ fileName, buffer }) => {
+    if (!isValidSourceFileName(fileName)) {
+      return { ok: false, status: 400, code: 'PPTX_SOURCE_INVALID_NAME', message: 'Invalid PPTX file name' }
+    }
+    if (!Buffer.isBuffer(buffer) || buffer.byteLength === 0) {
+      return { ok: false, status: 400, code: 'PPTX_UPLOAD_EMPTY', message: 'Uploaded PPTX file is empty' }
+    }
+    if (buffer.byteLength > MAX_PPTX_UPLOAD_BYTES) {
+      return { ok: false, status: 413, code: 'PPTX_UPLOAD_TOO_LARGE', message: 'Uploaded PPTX file exceeds 64 MiB limit' }
+    }
+    const cleanName = path.basename(fileName.trim())
+    const sourcesRoot = path.resolve(dataDir, 'private', 'pptx')
+    fs.mkdirSync(sourcesRoot, { recursive: true })
+    const rootStat = fs.lstatSync(sourcesRoot)
+    if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
+      return { ok: false, status: 422, code: 'PPTX_SOURCES_ROOT_INVALID', message: 'PPTX sources directory is invalid' }
+    }
+
+    const targetPath = path.join(sourcesRoot, cleanName)
+    const tempPath = path.join(sourcesRoot, `.${cleanName}.${process.pid}.${randomUUID()}.tmp`)
+    try {
+      fs.writeFileSync(tempPath, buffer, { flag: 'wx' })
+      fs.renameSync(tempPath, targetPath)
+    } catch (error) {
+      if (fs.existsSync(tempPath)) fs.rmSync(tempPath, { force: true })
+      return {
+        ok: false,
+        status: 500,
+        code: 'PPTX_UPLOAD_WRITE_FAILED',
+        message: error?.message || 'Failed to store uploaded PPTX file',
+      }
+    }
+    return prepareSourceFile(cleanName)
+  }
+
+  const listPackages = async ({ includeSourceNames = false } = {}) => {
     const availability = await loadManifestModule()
     if (!availability.available) {
       return {
@@ -150,13 +356,22 @@ export const createPptxPackageRegistry = ({ dataDir, moduleDir }) => {
         reason: availability.reason,
         message: availability.message,
         packages: [],
+        sources: includeSourceNames ? await listSourceFiles(new Set()) : [],
         errors: [],
       }
     }
 
     const packagesRoot = path.resolve(dataDir, 'public', 'pptx', 'packages')
     if (!fs.existsSync(packagesRoot)) {
-      return { available: true, status: 'AVAILABLE', reason: null, message: null, packages: [], errors: [] }
+      return {
+        available: true,
+        status: 'AVAILABLE',
+        reason: null,
+        message: null,
+        packages: [],
+        sources: includeSourceNames ? await listSourceFiles(new Set()) : [],
+        errors: [],
+      }
     }
 
     const rootStat = fs.lstatSync(packagesRoot)
@@ -167,15 +382,19 @@ export const createPptxPackageRegistry = ({ dataDir, moduleDir }) => {
         reason: null,
         message: null,
         packages: [],
+        sources: includeSourceNames ? await listSourceFiles(new Set()) : [],
         errors: [{ packageId: '*', code: 'PPTX_PACKAGES_ROOT_INVALID', message: 'PPTX packages root is invalid' }],
       }
     }
 
     const packages = []
     const errors = []
+    const verifiedIds = new Set()
+    const sourceNames = includeSourceNames ? readPackageSourceNames(dataDir) : null
     const entries = fs.readdirSync(packagesRoot, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))
     for (const entry of entries) {
       if (entry.name.startsWith('.')) continue
+      if (entry.name === 'index.json' && entry.isFile()) continue
       if (entry.isSymbolicLink() || !entry.isDirectory()) {
         errors.push({
           packageId: entry.name,
@@ -194,7 +413,8 @@ export const createPptxPackageRegistry = ({ dataDir, moduleDir }) => {
       }
       const verified = await verifyPackage(entry.name)
       if (verified.ok) {
-        packages.push(summarizeManifest(verified.manifest))
+        verifiedIds.add(entry.name)
+        packages.push(summarizeManifest(verified.manifest, sourceNames?.get(entry.name) ?? null))
       } else {
         errors.push({ packageId: entry.name, code: verified.code, message: verified.message })
       }
@@ -206,6 +426,7 @@ export const createPptxPackageRegistry = ({ dataDir, moduleDir }) => {
       reason: null,
       message: null,
       packages,
+      sources: includeSourceNames ? await listSourceFiles(verifiedIds) : [],
       errors,
     }
   }
@@ -389,6 +610,9 @@ export const createPptxPackageRegistry = ({ dataDir, moduleDir }) => {
   return {
     getModuleAvailability: loadManifestModule,
     listPackages,
+    listSourceFiles,
+    prepareSourceFile,
+    uploadAndPrepare,
     verifyPackage,
     verifyPackageSync,
     getManifest: async (packageId) => {

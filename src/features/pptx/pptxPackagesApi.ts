@@ -6,6 +6,7 @@ const PPTX_SHA256_RE = /^[a-f0-9]{64}$/;
 
 export interface PptxPackageSummary {
   packageId: string;
+  sourceName?: string | null;
   sourceSha256: string;
   entryPath: string;
   viewport: PptxPackageManifest['viewport'];
@@ -24,14 +25,26 @@ export interface PptxPackageErrorEntry {
   message: string;
 }
 
+export interface PptxSourceFileSummary {
+  fileName: string;
+  sizeBytes: number;
+  mtimeMs: number;
+  preparedPackageId: string | null;
+}
+
 export interface PptxPackageCatalogResult {
   available: boolean;
   status: 'AVAILABLE' | 'UNAVAILABLE' | 'ERROR';
   reason: string | null;
   message: string | null;
   packages: PptxPackageSummary[];
+  sources?: PptxSourceFileSummary[];
   errors: PptxPackageErrorEntry[];
 }
+
+export type PptxPrepareResult =
+  | { ok: true; fileName: string; package: PptxPackageSummary }
+  | ({ ok: false } & PptxManifestError);
 
 export interface PptxManifestError {
   status: number;
@@ -92,8 +105,45 @@ export async function fetchPptxPackageCatalog(signal?: AbortSignal): Promise<Ppt
     reason: typeof data.reason === 'string' ? data.reason : null,
     message: typeof data.message === 'string' ? data.message : null,
     packages: Array.isArray(data.packages) ? data.packages : [],
+    sources: Array.isArray(data.sources) ? data.sources : [],
     errors: Array.isArray(data.errors) ? data.errors : [],
   };
+}
+
+export async function preparePptxSource(fileName: string, signal?: AbortSignal): Promise<PptxPrepareResult> {
+  const res = await fetch('/api/pptx/prepare', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ fileName }),
+    signal,
+  });
+  if (!res.ok) {
+    const err = await parseErrorBody(res, `No se pudo preparar el archivo PPTX (${res.status})`);
+    return { ok: false, ...err };
+  }
+  const body = (await res.json()) as { fileName: string; package: PptxPackageSummary };
+  return { ok: true, fileName: body.fileName, package: body.package };
+}
+
+export async function uploadPptxFile(file: File, signal?: AbortSignal): Promise<PptxPrepareResult> {
+  const res = await fetch('/api/pptx/upload', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/octet-stream',
+      'X-File-Name': encodeURIComponent(file.name),
+      Accept: 'application/json',
+    },
+    body: file,
+    signal,
+  });
+  if (!res.ok) {
+    const err = await parseErrorBody(res, `No se pudo subir el archivo PPTX (${res.status})`);
+    return { ok: false, ...err };
+  }
+  const body = (await res.json()) as { fileName: string; package: PptxPackageSummary };
+  return { ok: true, fileName: body.fileName, package: body.package };
 }
 
 export async function fetchPublicPptxManifest(
@@ -143,7 +193,7 @@ export async function fetchPublicPptxManifest(
   }
 }
 
-export function collectPptxPackageIds(presentations: Presentation[]): string[] {
+export function collectPptxPackageIds(presentations: readonly Pick<Presentation, 'slides'>[]): string[] {
   const ids = new Set<string>();
   for (const presentation of presentations) {
     for (const slide of presentation.slides) {
@@ -155,7 +205,7 @@ export function collectPptxPackageIds(presentations: Presentation[]): string[] {
   return Array.from(ids).sort();
 }
 
-export function usePptxManifests(presentations: Presentation[]) {
+export function usePptxManifests(presentations: readonly Pick<Presentation, 'slides'>[]) {
   const packageIds = useMemo(() => collectPptxPackageIds(presentations), [presentations]);
   const packageIdsKey = packageIds.join(',');
   const [reloadTick, setReloadTick] = useState(0);

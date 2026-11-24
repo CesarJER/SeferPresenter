@@ -352,13 +352,17 @@ describe('P2 HTTP + WebSocket + SSE End-to-End Integration', () => {
     // 1. Registry endpoints & exclusion from /api/backgrounds & /api/audio
     const pkgListRes = await fetch(`${baseUrl}/api/pptx/packages`);
     expect(pkgListRes.status).toBe(200);
+    expect(pkgListRes.headers.get('cache-control')).toBe('no-store');
     const pkgList = (await pkgListRes.json()) as {
       available: boolean;
-      packages: Array<{ packageId: string; pageCount: number; stopCount: number }>;
+      packages: Array<{ packageId: string; sourceName: string | null; pageCount: number; stopCount: number }>;
+      errors: unknown[];
     };
     expect(pkgList.available).toBe(true);
+    expect(pkgList.errors).toEqual([]);
     expect(pkgList.packages).toHaveLength(1);
     expect(pkgList.packages[0].packageId).toBe(packageId);
+    expect(pkgList.packages[0].sourceName).toBe(path.basename(prepared.sourceFile));
     expect(pkgList.packages[0].pageCount).toBe(2);
     expect(pkgList.packages[0].stopCount).toBe(4);
 
@@ -381,6 +385,7 @@ describe('P2 HTTP + WebSocket + SSE End-to-End Integration', () => {
     const manifestRes = await fetch(`${baseUrl}/pptx/packages/${packageId}/manifest.json`);
     expect(manifestRes.status).toBe(200);
     expect(manifestRes.headers.get('content-security-policy')).toContain("default-src 'none'");
+    expect(await manifestRes.text()).not.toContain(path.basename(prepared.sourceFile));
 
     const imgAssetUrl = manifest.resources.find((r) => r.url.startsWith('/pptx/assets/'))!.url;
     const assetRes = await fetch(`${baseUrl}${imgAssetUrl}`);
@@ -662,4 +667,45 @@ describe('P2 HTTP + WebSocket + SSE End-to-End Integration', () => {
     expect(afterGet).toHaveLength(1);
     expect(afterGet[0].id).toBe('pres-legacy');
   }, 15000);
+
+  it('uploads and prepares a .pptx file via /api/pptx/upload and lists/prepares private/pptx sources', async () => {
+    const helperDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sefer-p2-src-'));
+    tempDirs.push(helperDir);
+    const { sourceFile: src1 } = await prepareSyntheticPptxInDataDir(helperDir, [{ title: 'Uploaded Deck' }, { title: 'Slide 2' }]);
+    const { sourceFile: src2 } = await prepareSyntheticPptxInDataDir(helperDir, [{ title: 'Manual Drop' }]);
+    const buf = fs.readFileSync(src1);
+    const manualBuf = fs.readFileSync(src2);
+
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sefer-p2-upload-'));
+    tempDirs.push(dataDir);
+    const baseUrl = await startIsolatedServer(dataDir);
+
+    const uploadRes = await fetch(`${baseUrl}/api/pptx/upload`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'X-File-Name': encodeURIComponent('Mi Presentación.pptx'),
+      },
+      body: new Uint8Array(buf),
+    });
+    expect(uploadRes.status).toBe(200);
+    const uploaded = (await uploadRes.json()) as { ok: boolean; fileName: string; package: { packageId: string; pageCount: number } };
+    expect(uploaded.ok).toBe(true);
+    expect(uploaded.fileName).toBe('Mi Presentación.pptx');
+    expect(uploaded.package.pageCount).toBe(2);
+    expect(fs.existsSync(path.join(dataDir, 'private', 'pptx', 'Mi Presentación.pptx'))).toBe(true);
+
+    // Drop a second .pptx directly into private/pptx and verify discovery + /api/pptx/prepare
+    fs.writeFileSync(path.join(dataDir, 'private', 'pptx', 'Manual.pptx'), manualBuf);
+    const catalogRes = await fetch(`${baseUrl}/api/pptx/packages`);
+    const catalog = (await catalogRes.json()) as { sources: Array<{ fileName: string; preparedPackageId: string | null }> };
+    const manualEntry = catalog.sources.find((s) => s.fileName === 'Manual.pptx');
+    expect(manualEntry?.preparedPackageId).toBeNull();
+
+    const prepRes = await postJson(baseUrl, '/api/pptx/prepare', { fileName: 'Manual.pptx' });
+    expect(prepRes.status).toBe(200);
+    const prepared = (await prepRes.json()) as { ok: boolean; package: { packageId: string; pageCount: number } };
+    expect(prepared.ok).toBe(true);
+    expect(prepared.package.pageCount).toBe(1);
+  }, 20000);
 });
