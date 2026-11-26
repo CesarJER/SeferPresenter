@@ -130,6 +130,7 @@
   "PresentationEditor.addNewSlide": "Add New Slide",
   "PresentationEditor.addVideoSlide": "Add Video Slide (+ 🎥)",
   "PresentationEditor.addQuizSlide": "Add Quiz Slide",
+  "PresentationEditor.unnamedPptxPackage": "PPTX package {{number}}",
   "PresentationEditor.chorusThisIsASampleChorusThisIsParagraph": "#Chorus\nThis is a sample chorus.\n\nThis is paragraph 1.",
   "PresentationEditor.hebrew": "Hebrew",
   "PresentationEditor.generateTransliterationOfHebrewText": "Generate transliteration of Hebrew text",

@@ -5,7 +5,15 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Presentation, Slide } from '../src/types/presentation';
 import type { PptxPackageManifest } from '../src/types/pptx';
 import { prepareSyntheticPptxInDataDir } from './helpers/pptxTestFixtures';
-import { resizePptxRange, splitPptxSlide } from '../src/utils/pptxAuthoring';
+import {
+  extractPptxPage,
+  resizePptxRange,
+  selectOnlyPptxPage,
+  splitPptxSlide,
+  togglePptxPage,
+  togglePptxStop,
+  ungroupPptxSlide,
+} from '../src/utils/pptxAuthoring';
 import { generatePresentationSteps as clientSteps } from '../src/utils/navigationUtils';
 import { generatePresentationSteps as serverSteps, reduceProjectionCommand } from '../server/projection-state-reducer.mjs';
 import { buildLocalPptxProjectionState, createSelectStepCommand } from '../src/utils/pptxNavigation';
@@ -84,6 +92,45 @@ describe('P3 native ranges and exclusions', () => {
     expect(parts[0].pptx!.range.last).toEqual(manifest.stops[gap ? 0 : 1]);
     expect(() => splitPptxSlide(original, manifest.stops[0], manifest, 'x')).toThrow();
     expect(() => splitPptxSlide(original, manifest.stops[2], manifest, original.id)).toThrow();
+  });
+
+  it('toggles arbitrary pages including endpoints, selects single pages, ungroups, and extracts pages', () => {
+    // Toggle off the first page (page 0) -> range automatically advances to page 1
+    const withoutFirst = togglePptxPage(slide.pptx!, 0, manifest);
+    expect(withoutFirst.range.first.pageIndex).toBe(1);
+    expect(clientCompat(withoutFirst, manifest).ok).toBe(true);
+
+    // Toggle back page 0 -> restores page 0 stops
+    const restored = togglePptxPage(withoutFirst, 0, manifest);
+    expect(restored.range.first).toEqual(manifest.stops[0]);
+    expect(clientCompat(restored, manifest).ok).toBe(true);
+
+    // Toggle individual stop inside page 0
+    const toggledStop = togglePptxStop(slide.pptx!, manifest.stops[1], manifest);
+    expect(toggledStop.excludedStops).toContainEqual(manifest.stops[1]);
+
+    // Select only page 1
+    const onlyPage1 = selectOnlyPptxPage(slide.pptx!, 1, manifest);
+    expect(onlyPage1.range.first.pageIndex).toBe(1);
+    expect(onlyPage1.range.last.pageIndex).toBe(1);
+
+    // Ungroup into independent page slides
+    let seq = 0;
+    const ungrouped = ungroupPptxSlide(slide, manifest, () => `ungrouped-${++seq}`);
+    expect(ungrouped).toHaveLength(2);
+    expect(ungrouped[0].id).toBe(slide.id);
+    expect(ungrouped[1].id).toBe('ungrouped-1');
+    expect(ungrouped[0].pptx!.range.first.pageIndex).toBe(0);
+    expect(ungrouped[0].pptx!.range.last.pageIndex).toBe(0);
+    expect(ungrouped[1].pptx!.range.first.pageIndex).toBe(1);
+    expect(ungrouped[1].pptx!.range.last.pageIndex).toBe(1);
+
+    // Extract page 1 from full deck
+    let extSeq = 0;
+    const extracted = extractPptxPage(slide, 1, manifest, () => `ext-${++extSeq}`);
+    expect(extracted).toHaveLength(2);
+    expect(extracted[0].pptx!.range.last.pageIndex).toBe(0);
+    expect(extracted[1].pptx!.range.first.pageIndex).toBe(1);
   });
 });
 

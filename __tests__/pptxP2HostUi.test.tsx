@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { Presentation, Slide } from '../src/types/presentation';
 import type { PptxPackageManifest, PptxProjectionState } from '../src/types/pptx';
 import PptxSlideHost from '../src/features/pptx/PptxSlideHost';
@@ -347,15 +347,7 @@ describe('P2 PptxSlideHost, SlideVisualizer, and minimal Editor UI', () => {
 
   it('renders muted preview in SlideVisualizer and supports minimal manual PPTX block insertion in PresentationEditor', async () => {
     const manifest = makeManifest();
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue(
-        new Response(JSON.stringify(manifest), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        }),
-      ),
-    );
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(manifest)));
 
     const slide = makePptxSlide();
     render(
@@ -401,7 +393,7 @@ describe('P2 PptxSlideHost, SlideVisualizer, and minimal Editor UI', () => {
       slides: [{ id: 'slide-title', label: 'Título', lines: ['Hola', '-', '-'] }, slide],
     };
 
-    render(
+    const { container } = render(
       React.createElement(PresentationEditor, {
         id: 'pres-ed',
         title: 'Editor Demo',
@@ -462,19 +454,18 @@ describe('P2 PptxSlideHost, SlideVisualizer, and minimal Editor UI', () => {
         handleAddPptxSlide,
         handleTransliterate: vi.fn(),
         pptxCatalog,
-        pptxManifests: new Map([[PKG_ID, manifest]]),
       }),
     );
 
-    expect(screen.getByText(/Bloque PPTX \(manual\)/i)).toBeTruthy();
-    expect(screen.getByText(/Verificado · 2 diapositivas · 4 paradas/i)).toBeTruthy();
+    expect(await screen.findByText(/Verificado · 2 diapositivas · 4 paradas/i)).toBeTruthy();
 
-    fireEvent.click(screen.getByTitle('Añadir bloque PPTX manual'));
-    expect(handleAddPptxSlide).toHaveBeenCalledWith(pkgSummary);
+    fireEvent.click(screen.getByTitle('Añadir Diapositiva de Presentación (PPTX)'));
+    expect(handleAddPptxSlide).toHaveBeenCalledOnce();
     // LAN HTTP may not expose crypto.randomUUID; splitting still uses the existing ID helper.
     vi.stubGlobal('crypto', {});
-    fireEvent.click(screen.getByRole('button', { name: 'Siguiente' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Dividir antes de esta parada' }));
+    const page1Card = container.querySelector('[data-pptx-page-card="1"]') as HTMLElement;
+    expect(page1Card).not.toBeNull();
+    fireEvent.click(within(page1Card).getByRole('button', { name: 'Dividir' }));
     expect(setSlidesMock).toHaveBeenCalledOnce();
     const updater = setSlidesMock.mock.calls[0][0];
     const splitSlides = updater(dummyPres.slides);

@@ -130,6 +130,7 @@
   "PresentationEditor.addNewSlide": "Ajouter une diapositive",
   "PresentationEditor.addVideoSlide": "Ajouter une diapositive vidéo (+ 🎥)",
   "PresentationEditor.addQuizSlide": "Ajouter une diapositive de quiz",
+  "PresentationEditor.unnamedPptxPackage": "Paquet PPTX {{number}}",
   "PresentationEditor.chorusThisIsASampleChorusThisIsParagraph": "#Refrain\nVoici un exemple de refrain.\n\nVoici le paragraphe 1.",
   "PresentationEditor.hebrew": "Hébreu",
   "PresentationEditor.generateTransliterationOfHebrewText": "Générer la translittération du texte hébreu",

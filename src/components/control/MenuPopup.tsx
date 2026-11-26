@@ -3,7 +3,7 @@ import { sameValue } from '../../utils/catalogMerge';
 import { useUiTranslation } from '../../i18n/useUiTranslation';
 import React, { useCallback, useEffect, useState, useRef } from 'react';
 import type { Presentation, PresentationStep, QuizData, Slide, VideoState, AppMode, ScriptureNavState } from '../../types/presentation';
-import type { PptxPackageManifest, PptxProjectionState } from '../../types/pptx';
+import type { PptxProjectionState } from '../../types/pptx';
 import {
   fetchPptxPackageCatalog,
   type PptxManifestError,
@@ -117,7 +117,6 @@ interface MenuPopupProps {
   currentStepIndex?: number;
   onSelectStep?: (stepIndex: number) => void;
   pptxState?: PptxProjectionState | null;
-  pptxManifests?: ReadonlyMap<string, PptxPackageManifest>;
   pptxManifestErrors?: ReadonlyMap<string, PptxManifestError>;
   onReloadPptxManifests?: () => void;
 }
@@ -212,7 +211,6 @@ const MenuPopup: React.FC<MenuPopupProps> = ({
   currentStepIndex = 0,
   onSelectStep,
   pptxState = null,
-  pptxManifests,
   pptxManifestErrors,
   onReloadPptxManifests,
 }) => {
@@ -796,14 +794,26 @@ const MenuPopup: React.FC<MenuPopupProps> = ({
     setSlides([...slides, newSlide]);
   };
 
-  const handleAddPptxSlide = (pkg: PptxPackageSummary) => {
+  const handleAddPptxSlide = (pkg?: PptxPackageSummary) => {
+    const randomSuffix = Math.random().toString(36).substring(2, 9);
+    const newId = `slide-pptx-${slides.length}-${Date.now()}-${randomSuffix}`;
+    const newLabel = slides.length.toString();
+    if (!pkg) {
+      setSlides([
+        ...slides,
+        {
+          id: newId,
+          label: newLabel,
+          lines: [],
+          type: 'pptx',
+        },
+      ]);
+      return;
+    }
     if (!pkg.firstStop || !pkg.lastStop) {
       alert('El paquete PPTX seleccionado no contiene paradas válidas.');
       return;
     }
-    const randomSuffix = Math.random().toString(36).substring(2, 9);
-    const newId = `slide-pptx-${slides.length}-${Date.now()}-${randomSuffix}`;
-    const newLabel = slides.length.toString();
     const newSlide: Slide = {
       id: newId,
       label: newLabel,
@@ -821,7 +831,6 @@ const MenuPopup: React.FC<MenuPopupProps> = ({
       },
     };
     setSlides([...slides, newSlide]);
-    onReloadPptxManifests?.();
   };
 
   const handleChangeSlideType = (idx: number, newType: Slide['type']) => {
@@ -890,6 +899,20 @@ const MenuPopup: React.FC<MenuPopupProps> = ({
     } else if (newType === 'tanaj' || newType === 'sefer') {
       slide.type = newType;
       delete slide.quizData;
+    } else if (newType === 'pptx') {
+      slide.type = 'pptx';
+      delete slide.quizData;
+      delete slide.mediaSrc;
+      delete slide.mediaVolume;
+      delete slide.mediaSpeed;
+      delete slide.mediaStart;
+      delete slide.mediaEnd;
+      delete slide.mediaPresenterNav;
+      delete slide.scriptureBook;
+      delete slide.scriptureChapter;
+      delete slide.scriptureVerseStart;
+      delete slide.scriptureVerseEnd;
+      slide.lines = [];
     }
 
     updated[idx] = slide;
@@ -1592,6 +1615,12 @@ const MenuPopup: React.FC<MenuPopupProps> = ({
       return;
     }
 
+    const missingPptxSlide = parsed.slides.find((s) => s.type === 'pptx' && !s.pptx);
+    if (missingPptxSlide) {
+      alert(translate("control:MenuPopup.pptxSlideRequiresPackage", "Selecciona o sube un archivo .pptx para la diapositiva «{{label}}» antes de guardar.", { label: missingPptxSlide.label || 'Presentación' }));
+      return;
+    }
+
     const draft = {
       id: id || currentPresentation?.id || Date.now().toString(),
       title,
@@ -2202,8 +2231,6 @@ const MenuPopup: React.FC<MenuPopupProps> = ({
                 handleAddQuizSlide={handleAddQuizSlide}
                 handleAddPptxSlide={handleAddPptxSlide}
                 handleTransliterate={handleTransliterate}
-                pptxManifests={pptxManifests}
-                pptxManifestErrors={pptxManifestErrors}
                 pptxCatalog={pptxCatalog}
                 pptxCatalogLoading={pptxCatalogLoading}
                 onReloadPptxCatalog={() => {

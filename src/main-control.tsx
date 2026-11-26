@@ -449,7 +449,6 @@ function ControlApp() {
         currentStepIndex={currentStepIndex}
         onSelectStep={(stepIdx) => emitCommand(createSelectStepCommand(currentPresentationRef.current, steps, stepIdx))}
         pptxState={pptxState}
-        pptxManifests={pptxManifests}
         pptxManifestErrors={pptxManifestErrors}
         onReloadPptxManifests={reloadPptxManifests}
         activeBackground={activeBackground}

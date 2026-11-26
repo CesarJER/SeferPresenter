@@ -130,6 +130,7 @@
   "PresentationEditor.addNewSlide": "הוספת שקופית חדשה",
   "PresentationEditor.addVideoSlide": "הוספת שקופית וידאו (+ 🎥)",
   "PresentationEditor.addQuizSlide": "הוספת שקופית חידון",
+  "PresentationEditor.unnamedPptxPackage": "חבילת PPTX מספר {{number}}",
   "PresentationEditor.chorusThisIsASampleChorusThisIsParagraph": "#פזמון\nזהו פזמון לדוגמה.\n\nזו פסקה 1.",
   "PresentationEditor.hebrew": "עברית",
   "PresentationEditor.generateTransliterationOfHebrewText": "יצירת תעתיק לטקסט בעברית",

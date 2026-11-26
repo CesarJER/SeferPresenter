@@ -1,11 +1,12 @@
 import { translate } from '../../i18n/runtime';
 import { useUiTranslation } from '../../i18n/useUiTranslation';
-import React from 'react';
+import React, { useState } from 'react';
 import { AlertTriangle, ArrowDown, ArrowUp, BookOpen, CheckCircle2, ChevronDown, ChevronUp, FileText, HelpCircle, Image as ImageIcon, Languages, Play, Presentation as PresentationIcon, ScrollText, Trash2, Video } from 'lucide-react';
 import type { Presentation, QuizData, Slide, VideoState } from '../../types/presentation';
 import type { PptxBlockData, PptxPackageManifest, PptxStop } from '../../types/pptx';
 import { PptxBlockEditor } from '../../features/pptx/PptxBlockEditor';
-import type { PptxManifestError } from '../../features/pptx/pptxPackagesApi';
+import { PptxPackagePicker } from '../../features/pptx/PptxPackagePicker';
+import type { PptxManifestError, PptxPackageCatalogResult, PptxPackageSummary } from '../../features/pptx/pptxPackagesApi';
 import { checkPptxBlockCompatibility } from '../../utils/pptxValidation';
 import AutoResizeText from '../shared/AutoResizeText';
 import { AutoResizeInput, AutoResizeTextarea } from '../shared/AutoResizeInput';
@@ -14,7 +15,7 @@ import { ScriptureRangeEditor } from './ScriptureRangeEditor';
 import { QuizSlideEditor } from '../quiz/QuizSlideEditor';
 
 type PresentationMode = 'standard' | 'trilingual';
-type SlideType = 'text' | 'media' | 'tanaj' | 'sefer' | 'quiz';
+type SlideType = 'text' | 'media' | 'tanaj' | 'sefer' | 'quiz' | 'pptx';
 
 type VideoParamUpdate = {
   mediaSrc?: string;
@@ -72,8 +73,15 @@ interface SlideRowProps {
   handleChangeSlideType: (idx: number, newType: SlideType) => void;
   pptxManifests?: ReadonlyMap<string, PptxPackageManifest>;
   pptxManifestErrors?: ReadonlyMap<string, PptxManifestError>;
+  pptxSourceName?: string | null;
+  pptxCatalog?: PptxPackageCatalogResult | null;
+  pptxCatalogLoading?: boolean;
+  onReloadPptxCatalog?: () => void;
   onPptxChange?: (block: PptxBlockData) => void;
   onPptxSplit?: (stop: PptxStop) => void;
+  onPptxUngroup?: () => void;
+  onPptxExtractPage?: (pageIndex: number) => void;
+  onPptxSelectPackage?: (pkg: PptxPackageSummary) => void;
 }
 
 const isTitleSlide = (slide: Slide) =>
@@ -115,10 +123,18 @@ const SlideRowComponent: React.FC<SlideRowProps> = ({
   handleChangeSlideType,
   pptxManifests,
   pptxManifestErrors,
+  pptxSourceName,
+  pptxCatalog = null,
+  pptxCatalogLoading = false,
+  onReloadPptxCatalog,
   onPptxChange,
   onPptxSplit,
+  onPptxUngroup,
+  onPptxExtractPage,
+  onPptxSelectPackage,
 }) => {
   useUiTranslation('control');
+  const [changingPptxPackage, setChangingPptxPackage] = useState(false);
   const rangeRootIdx = getScriptureRangeRootIndex(idx);
   const isScriptureGroupChild = rangeRootIdx >= 0 && rangeRootIdx !== idx;
   const groupRoot = rangeRootIdx >= 0 ? slides[rangeRootIdx] : null;
@@ -218,8 +234,29 @@ const SlideRowComponent: React.FC<SlideRowProps> = ({
                                       }}
                                       onCommit={(payload) => handleUpdateScriptureSlide(idx, payload)}
                                     />
+                                  ) : slide.type === 'pptx' && !slide.pptx ? (
+                                    <PptxPackagePicker
+                                      catalog={pptxCatalog}
+                                      catalogLoading={pptxCatalogLoading}
+                                      onReloadCatalog={onReloadPptxCatalog}
+                                      onSelectPackage={(pkg) => {
+                                        setChangingPptxPackage(false);
+                                        onPptxSelectPackage?.(pkg);
+                                      }}
+                                    />
                                   ) : slide.type === 'pptx' && slide.pptx ? (
-                                    (() => {
+                                    changingPptxPackage ? (
+                                      <PptxPackagePicker
+                                        catalog={pptxCatalog}
+                                        catalogLoading={pptxCatalogLoading}
+                                        onReloadCatalog={onReloadPptxCatalog}
+                                        onCancelChange={() => setChangingPptxPackage(false)}
+                                        onSelectPackage={(pkg) => {
+                                          setChangingPptxPackage(false);
+                                          onPptxSelectPackage?.(pkg);
+                                        }}
+                                      />
+                                    ) : (() => {
                                       const block = slide.pptx!;
                                       const manifest = pptxManifests?.get(block.packageId) ?? null;
                                       const manifestError = pptxManifestErrors?.get(block.packageId);
@@ -229,41 +266,56 @@ const SlideRowComponent: React.FC<SlideRowProps> = ({
                                           data-pptx-row-package={block.packageId}
                                           className="bg-gray-950/50 border border-gray-800 rounded-lg p-3 space-y-2 shadow-md w-full"
                                         >
-                                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-800 pb-1.5">
-                                            <div className="flex items-center gap-2">
-                                              <PresentationIcon size={13} className="text-amber-400" />
-                                              <span className="text-[10px] font-bold text-amber-300 uppercase tracking-wider">
-                                                Bloque PPTX (manual)
-                                              </span>
-                                            </div>
-                                            <span
-                                              className="font-mono text-[10px] px-1.5 py-0.5 rounded-sm bg-gray-900 border border-gray-700 text-gray-300"
-                                              title={block.packageId}
-                                            >
-                                              {block.packageId.slice(0, 12)}…
-                                            </span>
-                                          </div>
-                                          <div className="flex flex-wrap items-center gap-2 text-[11px] text-gray-300">
-                                            <span className="px-1.5 py-0.5 rounded-sm bg-gray-900 border border-gray-800">
-                                              Rango: {block.range.first.pageIndex}:{block.range.first.completedGroups} →{' '}
-                                              {block.range.last.pageIndex}:{block.range.last.completedGroups}
-                                            </span>
-                                            <span className="px-1.5 py-0.5 rounded-sm bg-gray-900 border border-gray-800 text-gray-400">
-                                              playback: {block.playback} · fondo: {block.background.mode}
-                                            </span>
-                                          </div>
                                           {manifest && compat?.ok && !manifestError && onPptxChange && onPptxSplit && (
-                                            <PptxBlockEditor slide={slide} manifest={manifest} onChange={onPptxChange} onSplit={onPptxSplit} />
+                                            <PptxBlockEditor
+                                              slide={slide}
+                                              manifest={manifest}
+                                              sourceName={pptxSourceName}
+                                              onChange={onPptxChange}
+                                              onSplit={onPptxSplit}
+                                              onUngroup={onPptxUngroup}
+                                              onExtractPage={onPptxExtractPage}
+                                              onChangePackage={() => setChangingPptxPackage(true)}
+                                              onProjectStop={() => {
+                                                const livePresentation: Presentation = {
+                                                  id: id || currentPresentation?.id || Date.now().toString(),
+                                                  title: title || 'Sin Título',
+                                                  background: bg,
+                                                  mode,
+                                                  fontScale,
+                                                  slides: parseSlides(),
+                                                };
+                                                onSelectPresentation(livePresentation, idx);
+                                              }}
+                                            />
                                           )}
                                           {manifestError ? (
-                                            <div className="flex items-center gap-1.5 text-[11px] text-red-300 bg-red-950/30 border border-red-900/50 rounded-sm px-2 py-1">
-                                              <AlertTriangle size={12} className="shrink-0 text-red-400" />
-                                              <span>{manifestError.message}</span>
+                                            <div className="flex items-center justify-between gap-2 text-[11px] text-red-300 bg-red-950/30 border border-red-900/50 rounded-sm px-2 py-1.5">
+                                              <div className="flex items-center gap-1.5">
+                                                <AlertTriangle size={12} className="shrink-0 text-red-400" />
+                                                <span>{manifestError.message}</span>
+                                              </div>
+                                              <button
+                                                type="button"
+                                                onClick={() => setChangingPptxPackage(true)}
+                                                className="shrink-0 rounded border border-red-800 bg-red-950/60 px-2 py-0.5 text-[10px] text-red-200 hover:bg-red-900 cursor-pointer"
+                                              >
+                                                {translate('control:PptxBlockEditor.change', 'Cambiar')}
+                                              </button>
                                             </div>
                                           ) : manifest && compat && !compat.ok ? (
-                                            <div className="flex items-center gap-1.5 text-[11px] text-red-300 bg-red-950/30 border border-red-900/50 rounded-sm px-2 py-1">
-                                              <AlertTriangle size={12} className="shrink-0 text-red-400" />
-                                              <span>{compat.message}</span>
+                                            <div className="flex items-center justify-between gap-2 text-[11px] text-red-300 bg-red-950/30 border border-red-900/50 rounded-sm px-2 py-1.5">
+                                              <div className="flex items-center gap-1.5">
+                                                <AlertTriangle size={12} className="shrink-0 text-red-400" />
+                                                <span>{compat.message}</span>
+                                              </div>
+                                              <button
+                                                type="button"
+                                                onClick={() => setChangingPptxPackage(true)}
+                                                className="shrink-0 rounded border border-red-800 bg-red-950/60 px-2 py-0.5 text-[10px] text-red-200 hover:bg-red-900 cursor-pointer"
+                                              >
+                                                {translate('control:PptxBlockEditor.change', 'Cambiar')}
+                                              </button>
                                             </div>
                                           ) : manifest ? (
                                             <div className="flex items-center gap-1.5 text-[11px] text-emerald-300 bg-emerald-950/20 border border-emerald-900/40 rounded-sm px-2 py-1">
@@ -651,7 +703,7 @@ const SlideRowComponent: React.FC<SlideRowProps> = ({
                                     </div>
 
                                     {/* Fila 2: Selector de tipo de diapositiva (solo iconos compactos en gris/activo) */}
-                                    {!isTitle && slide.type !== 'pptx' && (
+                                    {!isTitle && (
                                       <div className="flex flex-col items-center gap-1 mt-1 bg-gray-950/40 border border-gray-800/60 rounded-sm py-1 px-2.5 w-fit">
 
                                         {/* Primera línea */}
@@ -659,7 +711,7 @@ const SlideRowComponent: React.FC<SlideRowProps> = ({
                                           <button
                                             type="button"
                                             onClick={() => handleChangeSlideType(idx, 'text')}
-                                            className={`transition-colors cursor-pointer p-0.5 ${!isImage && slide.type !== 'media' && slide.type !== 'tanaj' && slide.type !== 'sefer' && slide.type !== 'quiz'
+                                            className={`transition-colors cursor-pointer p-0.5 ${!isImage && slide.type !== 'media' && slide.type !== 'tanaj' && slide.type !== 'sefer' && slide.type !== 'quiz' && slide.type !== 'pptx'
                                               ? 'text-yellow-500 font-bold'
                                               : 'text-gray-500 hover:text-gray-350'
                                               }`}
@@ -678,7 +730,17 @@ const SlideRowComponent: React.FC<SlideRowProps> = ({
                                           >
                                             <Video size={12} />
                                           </button>
-{/* Imagen pura unificada en media */}
+                                          <button
+                                            type="button"
+                                            onClick={() => handleChangeSlideType(idx, 'pptx')}
+                                            className={`transition-colors cursor-pointer p-0.5 ${slide.type === 'pptx'
+                                              ? 'text-amber-400 font-bold'
+                                              : 'text-gray-500 hover:text-gray-350'
+                                              }`}
+                                            title={translate("control:SlideRow.typePresentation", "Tipo: Presentación (PPTX)")}
+                                          >
+                                            <PresentationIcon size={12} />
+                                          </button>
                                         </div>
 
                                         {/* Segunda línea */}
