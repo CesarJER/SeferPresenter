@@ -295,7 +295,7 @@ const SlideVisualizer: React.FC<SlideVisualizerProps> = ({
       {!isCollapsed && (
         <div className={`p-2.5 md:p-3 relative overflow-hidden ${slide?.type === 'media' && slide.mediaSrc ? 'min-h-40' : 'min-h-[60px]'}`}>
           {isPptxSlide && slide && (
-            <div className="mb-2 aspect-video w-full overflow-hidden rounded-md border border-gray-800 bg-black">
+            <div className="mx-auto mb-2 aspect-video w-full max-h-[540px] max-w-[960px] overflow-hidden rounded-md border border-gray-800 bg-black">
               <LazyPptxSlideHost slide={slide} pptxState={pptxState} isPreview={true} />
             </div>
           )}

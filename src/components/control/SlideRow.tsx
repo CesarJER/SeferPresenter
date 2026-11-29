@@ -264,7 +264,7 @@ const SlideRowComponent: React.FC<SlideRowProps> = ({
                                       return (
                                         <div
                                           data-pptx-row-package={block.packageId}
-                                          className="bg-gray-950/50 border border-gray-800 rounded-lg p-3 space-y-2 shadow-md w-full"
+                                          className="bg-gray-950/50 border border-gray-800 rounded-lg p-3 space-y-2 shadow-md w-full min-w-0 overflow-hidden"
                                         >
                                           {manifest && compat?.ok && !manifestError && onPptxChange && onPptxSplit && (
                                             <PptxBlockEditor
@@ -276,6 +276,10 @@ const SlideRowComponent: React.FC<SlideRowProps> = ({
                                               onUngroup={onPptxUngroup}
                                               onExtractPage={onPptxExtractPage}
                                               onChangePackage={() => setChangingPptxPackage(true)}
+                                              onPackageRePrepared={(pkg) => {
+                                                onReloadPptxCatalog?.();
+                                                onPptxSelectPackage?.(pkg);
+                                              }}
                                               onProjectStop={() => {
                                                 const livePresentation: Presentation = {
                                                   id: id || currentPresentation?.id || Date.now().toString(),

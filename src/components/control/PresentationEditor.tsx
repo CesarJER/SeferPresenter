@@ -351,7 +351,7 @@ export const PresentationEditor: React.FC<PresentationEditorProps> = ({
                   <div className="space-y-4">
                     {/* Visual Editor Table */}
                     <div className="overflow-x-auto rounded-lg border border-gray-700 bg-gray-900/40 backdrop-blur-md shadow-lg">
-                      <table className="w-full text-start border-collapse">
+                      <table className="w-full table-fixed min-w-[680px] text-start border-collapse">
                         <thead>
                           <tr className="border-b border-gray-700 bg-gray-900/80 text-xs font-semibold uppercase tracking-wider text-gray-400">
                             <th className="px-3 py-3 w-[80px] text-center">{translate("control:PresentationEditor.label", "Etiqueta")}</th>
