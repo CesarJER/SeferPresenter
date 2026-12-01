@@ -103,6 +103,7 @@ const ALLOWED_SVG_ELEMENTS = new Set([
   'desc',
   'metadata',
   'switch',
+  'style',
 ])
 
 const UNSAFE_FONT_CHAR_PATTERN = /[<>"{};\\\u0000-\u001f\u007f]|<\/style|@import|expression\s*\(|url\s*\(/i
@@ -913,12 +914,32 @@ export const validateSafeSvgContent = (svgBytes, parseXml = cachedParseXml) => {
     throw new PptxPreparationError('UNSAFE_SVG_RESOURCE', 'SVG resource does not have an <svg> root element')
   }
 
+  const styleTagRegex = /<(?:[A-Za-z0-9_.-]+:)?style\b[^>]*>([\s\S]*?)<\/(?:[A-Za-z0-9_.-]+:)?style>/gi
+  let styleMatch = styleTagRegex.exec(text)
+  while (styleMatch) {
+    const rawBody = styleMatch[1].replace(/^\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*$/i, '$1')
+    const decodedBody = decodeXmlEntitiesBasic(rawBody)
+    if (!isSafeSvgCssValue(decodedBody)) {
+      throw new PptxPreparationError('UNSAFE_SVG_RESOURCE', 'SVG resource contains forbidden CSS in <style>')
+    }
+    styleMatch = styleTagRegex.exec(text)
+  }
+
   walkXmlNodes(root, (node) => {
     if (!ALLOWED_SVG_ELEMENTS.has(node.local)) {
       throw new PptxPreparationError(
         'UNSAFE_SVG_RESOURCE',
         `SVG resource contains forbidden element <${node.name || node.local}>`,
       )
+    }
+
+    if (node.local === 'style') {
+      if (node.children?.length > 0) {
+        throw new PptxPreparationError('UNSAFE_SVG_RESOURCE', 'SVG <style> element cannot contain child elements')
+      }
+      if (node.text && !isSafeSvgCssValue(node.text)) {
+        throw new PptxPreparationError('UNSAFE_SVG_RESOURCE', 'SVG resource contains forbidden CSS in <style>')
+      }
     }
 
     for (const [rawAttrName, rawAttrValue] of Object.entries(node.attrs || {})) {
@@ -981,6 +1002,72 @@ export const parseWavDurationMs = (bytes) => {
   }
   if (byteRate <= 0 || dataBytes <= 0) return null
   return Math.round((dataBytes / byteRate) * 1000)
+}
+
+const MP3_BITRATES_V1_L3 = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0]
+const MP3_BITRATES_V2_L3 = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0]
+const MP3_SAMPLE_RATES = {
+  3: [44100, 48000, 32000],
+  2: [22050, 24000, 16000],
+  0: [11025, 12000, 8000],
+}
+
+export const parseMp3DurationMs = (bytes) => {
+  if (!bytes || bytes.length < 4) return null
+  const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  let offset = 0
+  if (buf.length >= 10 && buf.toString('ascii', 0, 3) === 'ID3') {
+    const tagSize =
+      ((buf[6] & 0x7f) << 21) | ((buf[7] & 0x7f) << 14) | ((buf[8] & 0x7f) << 7) | (buf[9] & 0x7f)
+    offset = 10 + tagSize
+  }
+
+  let totalMs = 0
+  let frames = 0
+  while (offset + 4 <= buf.length) {
+    if (buf[offset] !== 0xff || (buf[offset + 1] & 0xe0) !== 0xe0) {
+      offset += 1
+      continue
+    }
+    const versionBits = (buf[offset + 1] >> 3) & 0x03
+    const layerBits = (buf[offset + 1] >> 1) & 0x03
+    const bitrateIdx = (buf[offset + 2] >> 4) & 0x0f
+    const sampleRateIdx = (buf[offset + 2] >> 2) & 0x03
+    const padding = (buf[offset + 2] >> 1) & 0x01
+    const sampleRates = MP3_SAMPLE_RATES[versionBits]
+    if (!sampleRates || layerBits !== 1 || bitrateIdx === 0 || bitrateIdx === 15 || sampleRateIdx === 3) {
+      offset += 1
+      continue
+    }
+    const sampleRate = sampleRates[sampleRateIdx]
+    const bitrateKbps = versionBits === 3 ? MP3_BITRATES_V1_L3[bitrateIdx] : MP3_BITRATES_V2_L3[bitrateIdx]
+    const samplesPerFrame = versionBits === 3 ? 1152 : 576
+    const frameLen = Math.floor(((samplesPerFrame / 8) * bitrateKbps * 1000) / sampleRate) + padding
+    if (frameLen < 4 || offset + frameLen > buf.length) break
+
+    if (frames === 0) {
+      const channelMode = (buf[offset + 3] >> 6) & 0x03
+      const sideInfo = versionBits === 3 ? (channelMode === 3 ? 17 : 32) : channelMode === 3 ? 9 : 17
+      const xingOffset = offset + 4 + sideInfo
+      if (xingOffset + 12 <= buf.length) {
+        const tag = buf.toString('ascii', xingOffset, xingOffset + 4)
+        if ((tag === 'Xing' || tag === 'Info') && (buf.readUInt32BE(xingOffset + 4) & 0x01) !== 0) {
+          const vbrFrames = buf.readUInt32BE(xingOffset + 8)
+          if (vbrFrames > 0) return Math.round((vbrFrames * samplesPerFrame * 1000) / sampleRate)
+        }
+      }
+      const vbriOffset = offset + 4 + 32
+      if (vbriOffset + 18 <= buf.length && buf.toString('ascii', vbriOffset, vbriOffset + 4) === 'VBRI') {
+        const vbriFrames = buf.readUInt32BE(vbriOffset + 14)
+        if (vbriFrames > 0) return Math.round((vbriFrames * samplesPerFrame * 1000) / sampleRate)
+      }
+    }
+
+    totalMs += (samplesPerFrame * 1000) / sampleRate
+    frames += 1
+    offset += frameLen
+  }
+  return frames > 0 ? Math.round(totalMs) : null
 }
 
 const assertSafeFontTypeface = (typeface) => {
@@ -1093,7 +1180,11 @@ const extractSlideRehearsalTimingsMap = (pres, parseXml) => {
               const advTm = slide.transition?.advTm
               const sumNums = nums.reduce((acc, n) => acc + n, 0)
               const scale =
-                hasDecimal || (Number.isFinite(advTm) && advTm > 0 && sumNums > 0 && Math.abs(sumNums * 1000 - advTm) < 50)
+                hasDecimal ||
+                (Number.isFinite(advTm) &&
+                  advTm > 0 &&
+                  sumNums > 0 &&
+                  (Math.abs(sumNums * 1000 - advTm) < 50 || (sumNums * 1000 <= advTm + 50 && sumNums < advTm / 50)))
                   ? 1000
                   : 1
               segments = { invalid: false, values: nums.map((n) => Math.round(n * scale)) }
@@ -1411,7 +1502,23 @@ const buildTimingEvaluation = ({ pres, pageChains, normalizedProfile, parseXml, 
 
     let intervals
     if (tagEntry && Array.isArray(tagEntry.values)) {
-      if (tagEntry.values.length !== clickCount + 1) {
+      if (tagEntry.values.length === clickCount + 1) {
+        intervals = tagEntry.values
+      } else if (tagEntry.values.length === clickCount && advTm !== null) {
+        const sumClicks = tagEntry.values.reduce((acc, v) => acc + v, 0)
+        if (advTm >= sumClicks) {
+          intervals = [...tagEntry.values, advTm - sumClicks]
+        } else {
+          diagnostics.push(makeDiagnostic('TIMING_TAG_CLICK_MISMATCH', 'warning', pageIndex))
+          return {
+            timedSupported: false,
+            timing: null,
+            proposedTiming: null,
+            slideWindows: new Map(),
+            diagnostics,
+          }
+        }
+      } else {
         diagnostics.push(makeDiagnostic('TIMING_TAG_CLICK_MISMATCH', 'warning', pageIndex))
         return {
           timedSupported: false,
@@ -1421,7 +1528,6 @@ const buildTimingEvaluation = ({ pres, pageChains, normalizedProfile, parseXml, 
           diagnostics,
         }
       }
-      intervals = tagEntry.values
     } else if (clickCount === 0 && advTm !== null) {
       intervals = [advTm]
     } else {
@@ -2030,6 +2136,8 @@ const extractAudioOccurrencesAndValidate = ({
     const rawBytes = pres.media.bytes(occ.mediaDescriptor.id)
     const wavDur = parseWavDurationMs(rawBytes)
     if (wavDur !== null && wavDur > 0) return wavDur
+    const mp3Dur = parseMp3DurationMs(rawBytes)
+    if (mp3Dur !== null && mp3Dur > 0) return mp3Dur
     return null
   }
 

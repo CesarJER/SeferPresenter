@@ -129,9 +129,10 @@ Si falla la limpieza de staging o la liberación del bloqueo, la operación aña
 un aviso explícito a sus diagnósticos, sin modificar el manifiesto inmutable ni
 convertir una publicación ya comprometida en un supuesto error sin efectos.
 
-El preparador actual es `1.0.3`. Corrige la duración por defecto de transición,
-desactiva reloj y comandos multimedia nativos antes de iniciar el visor y
-calcula el hash CSP `script-src` sobre el cuerpo literal del `<script>` final.
+El preparador actual es `1.0.4`. Corrige la duración por defecto de transición,
+desactiva reloj y comandos multimedia nativos antes de iniciar el visor,
+calcula el hash CSP `script-src` sobre el cuerpo literal del `<script>` final y
+acepta etiquetas `TIMING` reales de PowerPoint (`clickCount` intervalos + `advTm`).
 Caché y registro rechazan paquetes de
 otras versiones, incluso con hashes correctos: deben prepararse de nuevo desde
 el original para aplicar el saneamiento vigente. Esto crea otro paquete;

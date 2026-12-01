@@ -1056,6 +1056,29 @@ describe('P1 PPTX Preparer & Manifest Contract', () => {
     expect(resolved.manifest?.audio.filter((a) => a.role === 'background')).toHaveLength(1)
   })
 
+  it('supports real PowerPoint TIMING tags with clickCount values paired with advTm', async () => {
+    const dataDir = makeTempDataDir()
+    const buf = buildSyntheticPptxBuffer({
+      slides: [
+        {
+          title: 'Rehearsal Clicks',
+          timingXml: buildMainSeqTimingXml([
+            { auto: false, dur: 400 },
+            { auto: false, dur: 400 },
+          ]),
+          transitionXml: '<p:transition advTm="4000"/>',
+          timingTagVal: '|1.2|1.5',
+        },
+      ],
+    })
+    writeSourcePptx(dataDir, 'real-timing.pptx', buf)
+    const res = await preparePptxPackage({ dataDir, sourceFile: 'real-timing.pptx' })
+    expect(res.status).toBe('READY')
+    expect(res.manifest?.capabilities.timed).toBe(true)
+    expect(res.manifest?.timing?.durationMs).toBe(4000)
+    expect(res.manifest?.timing?.stops.map((s) => s.positionMs)).toEqual([0, 1600, 3100])
+  })
+
   it('preserves previously published packages when a subsequent conversion fails', async () => {
     const dataDir = makeTempDataDir()
     const validBuf = buildSyntheticPptxBuffer({
@@ -1414,6 +1437,16 @@ describe('P1 PPTX Preparer & Manifest Contract', () => {
         Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><style>@import url(https://evil.example/x.css);</style></svg>'),
       ),
     ).toThrow(/forbidden/i)
+    expect(() =>
+      validateSafeSvgContent(
+        Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><style>.a{fill:url(https://evil.example/a.svg#x)}</style></svg>'),
+      ),
+    ).toThrow(/forbidden/i)
+    expect(() =>
+      validateSafeSvgContent(
+        Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><style><![CDATA[.cls-1{fill:#123456;stroke:none;}]]></style><rect class="cls-1" width="10" height="10"/></svg>'),
+      ),
+    ).not.toThrow()
     // Safe raster data URI inside SVG (as emitted by EMF converter) must still be accepted
     expect(() =>
       validateSafeSvgContent(

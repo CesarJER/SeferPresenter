@@ -29,7 +29,7 @@ const timing = {
 const digest = 'a'.repeat(64);
 const manifest: PptxPackageManifest = {
   schemaVersion: 1, sourceSha256: digest, packageId: id, entryPath: 'index.html',
-  preparation: { engineRevision: 'c8a96ebef4516e9d483c0bc54c61a3245c15aeb4', preparerVersion: '1.0.3', profileSha256: digest },
+  preparation: { engineRevision: 'c8a96ebef4516e9d483c0bc54c61a3245c15aeb4', preparerVersion: '1.0.4', profileSha256: digest },
   files: [], viewport: { widthPx: 1280, heightPx: 720 }, pages: [{ pageIndex: 0, nativeGroupCount: 4 }, { pageIndex: 1, nativeGroupCount: 1 }],
   stops: timing.stops.map((item) => item.stop), timing, diagnostics: [],
   resources: [{ sha256: digest, mediaType: 'audio/wav', url: '/pptx/assets/a.wav', byteLength: 44, sourceSha256: digest, transform: 'original' }],
