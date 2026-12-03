@@ -26,6 +26,22 @@ export interface PptxIframePlayerHandle {
   destroy?: () => void;
   fit?: () => void;
   stopSounds?: () => void;
+  previewTransition?: (pageIndex: number, progress: number) => boolean;
+  renderTransition?: (now: number) => unknown;
+  render?: (now: number) => unknown;
+  step?: number;
+  stepStart?: number | null;
+  transition?: { start: number; dur: number } | null;
+  data?: {
+    slides?: Array<{
+      timing?: {
+        main?: Array<{
+          delay?: number;
+          behaviours?: Array<{ begin?: number; dur?: number }>;
+        }>;
+      };
+    }>;
+  };
 }
 
 interface PptxIframeWindow extends Window {
@@ -96,6 +112,8 @@ const PptxSlideHost: React.FC<PptxSlideHostProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const attemptIdRef = useRef(0);
   const lastAppliedStopKeyRef = useRef<string | null>(null);
+  const lastSettledStopRef = useRef<PptxStop | null>(null);
+  const manualRafRef = useRef<number>(0);
 
   const [manifest, setManifest] = useState<PptxPackageManifest | null>(null);
   const [manifestError, setManifestError] = useState<HostFailureState | null>(null);
@@ -196,10 +214,22 @@ const PptxSlideHost: React.FC<PptxSlideHostProps> = ({
   }, []);
 
   useEffect(() => {
+    if (manualRafRef.current) {
+      cancelAnimationFrame(manualRafRef.current);
+      manualRafRef.current = 0;
+    }
     lastAppliedStopKeyRef.current = null;
+    lastSettledStopRef.current = null;
     setRuntimeFailure(null);
     setIframeLoadedKey(null);
   }, [iframeInstanceKey]);
+
+  useEffect(() => () => {
+    if (manualRafRef.current) {
+      cancelAnimationFrame(manualRafRef.current);
+      manualRafRef.current = 0;
+    }
+  }, []);
 
   useEffect(() => {
     if (!packageId || hasStateFailure) {
@@ -260,7 +290,11 @@ const PptxSlideHost: React.FC<PptxSlideHostProps> = ({
   }, [packageId, hasStateFailure]);
 
   const applyStopToIframe = useCallback(
-    (iframe: HTMLIFrameElement, stop: PptxStop) => {
+    (iframe: HTMLIFrameElement, stop: PptxStop, options?: { animate?: boolean }) => {
+      if (manualRafRef.current) {
+        cancelAnimationFrame(manualRafRef.current);
+        manualRafRef.current = 0;
+      }
       const win = iframe.contentWindow as PptxIframeWindow | null;
       const doc = iframe.contentDocument;
       if (!win || !doc) {
@@ -272,13 +306,121 @@ const PptxSlideHost: React.FC<PptxSlideHostProps> = ({
         return false;
       }
 
-      try {
-        hardenPassiveDocument(doc, win);
+      const settleImmediate = () => {
         win.pptxPlayer!.seek(stop.pageIndex, stop.completedGroups);
         win.pptxPlayer!.stopSounds?.();
         muteAndPauseDocumentMedia(doc);
         win.pptxPlayer!.fit?.();
+        lastSettledStopRef.current = stop;
         setRuntimeFailure(null);
+      };
+
+      try {
+        hardenPassiveDocument(doc, win);
+        const player = win.pptxPlayer!;
+        const from = lastSettledStopRef.current;
+        const canAnimate =
+          Boolean(options?.animate) &&
+          !isPreview &&
+          Boolean(from) &&
+          typeof player.render === 'function' &&
+          (from!.pageIndex !== stop.pageIndex || stop.completedGroups > from!.completedGroups) &&
+          !(from!.pageIndex === stop.pageIndex && stop.completedGroups === from!.completedGroups);
+
+        if (!canAnimate || !from) {
+          settleImmediate();
+          return true;
+        }
+
+        const getGroupDurationMs = (pageIdx: number, groupIdx: number) => {
+          const group = player.data?.slides?.[pageIdx]?.timing?.main?.[groupIdx];
+          if (!group?.behaviours?.length) return 400;
+          let maxEnd = 0;
+          for (const b of group.behaviours) {
+            const begin = Number.isFinite(b.begin) ? Number(b.begin) : 0;
+            const dur = Number.isFinite(b.dur) ? Number(b.dur) : 0;
+            if (begin + dur > maxEnd) maxEnd = begin + dur;
+          }
+          return Math.min(Math.max(maxEnd, 1), 8000);
+        };
+
+        type Phase =
+          | { kind: 'transition'; durMs: number }
+          | { kind: 'group'; groupIndex: number; durMs: number };
+
+        const phases: Phase[] = [];
+        let startGroup = 0;
+
+        if (from.pageIndex !== stop.pageIndex) {
+          if (
+            typeof player.previewTransition === 'function' &&
+            typeof player.renderTransition === 'function' &&
+            player.previewTransition(stop.pageIndex, 0) &&
+            player.transition &&
+            player.transition.dur > 0
+          ) {
+            phases.push({ kind: 'transition', durMs: Math.min(player.transition.dur, 4000) });
+          } else {
+            player.seek(stop.pageIndex, 0);
+          }
+          startGroup = 0;
+        } else {
+          player.seek(stop.pageIndex, from.completedGroups);
+          startGroup = from.completedGroups;
+        }
+
+        for (let g = startGroup; g < stop.completedGroups; g += 1) {
+          phases.push({ kind: 'group', groupIndex: g, durMs: getGroupDurationMs(stop.pageIndex, g) });
+        }
+
+        if (phases.length === 0) {
+          settleImmediate();
+          return true;
+        }
+
+        win.pptxPlayer!.fit?.();
+        setRuntimeFailure(null);
+
+        let phaseIdx = 0;
+        let phaseStart = performance.now();
+
+        const stepFrame = (now: number) => {
+          const phase = phases[phaseIdx];
+          if (!phase) {
+            manualRafRef.current = 0;
+            settleImmediate();
+            return;
+          }
+          const elapsed = Math.max(0, now - phaseStart);
+          if (phase.kind === 'transition') {
+            const tr = player.transition;
+            if (tr && typeof player.renderTransition === 'function') {
+              const progress = Math.min(1, elapsed / phase.durMs);
+              player.renderTransition(tr.start + tr.dur * progress);
+            }
+          } else {
+            player.step = phase.groupIndex;
+            player.stepStart = -Math.min(elapsed, phase.durMs);
+            player.render!(0);
+          }
+
+          if (elapsed >= phase.durMs) {
+            if (phase.kind === 'transition') {
+              player.seek(stop.pageIndex, 0);
+            }
+            phaseIdx += 1;
+            phaseStart = now;
+          }
+
+          if (phaseIdx < phases.length) {
+            manualRafRef.current = requestAnimationFrame(stepFrame);
+          } else {
+            manualRafRef.current = 0;
+            settleImmediate();
+          }
+        };
+
+        manualRafRef.current = requestAnimationFrame(stepFrame);
         return true;
       } catch (err) {
         setRuntimeFailure({
@@ -289,7 +431,7 @@ const PptxSlideHost: React.FC<PptxSlideHostProps> = ({
         return false;
       }
     },
-    [],
+    [isPreview],
   );
 
   const targetStopKey =
@@ -320,7 +462,7 @@ const PptxSlideHost: React.FC<PptxSlideHostProps> = ({
     if (!iframeInstanceKey || iframeLoadedKey !== iframeInstanceKey) return;
     if (!stateCheck.resolvedStop || !iframeRef.current) return;
     if (targetStopKey && lastAppliedStopKeyRef.current === targetStopKey) return;
-    const applied = applyStopToIframe(iframeRef.current, stateCheck.resolvedStop);
+    const applied = applyStopToIframe(iframeRef.current, stateCheck.resolvedStop, { animate: true });
     if (applied) {
       lastAppliedStopKeyRef.current = targetStopKey;
     }

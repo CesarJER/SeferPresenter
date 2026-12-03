@@ -7,6 +7,8 @@ import {
   Eye,
   FolderSync,
   Layers,
+  LayoutGrid,
+  Loader2,
   Play,
   Rows3,
   Scissors,
@@ -28,6 +30,7 @@ import { translate } from '../../i18n/runtime';
 import { useUiTranslation } from '../../i18n/useUiTranslation';
 import { LazyPptxSlideHost } from './LazyPptxSlideHost';
 import { PptxPageThumbnail } from './PptxPageThumbnail';
+import { preparePptxSource, type PptxPackageSummary } from './pptxPackagesApi';
 
 interface Props {
   slide: Slide;
@@ -39,6 +42,7 @@ interface Props {
   onExtractPage?: (pageIndex: number) => void;
   onProjectStop?: (stop: PptxStop) => void;
   onChangePackage?: () => void;
+  onPackageRePrepared?: (pkg: PptxPackageSummary) => void;
 }
 
 const stopKey = (s: PptxStop) => `${s.pageIndex}:${s.completedGroups}`;
@@ -53,15 +57,18 @@ export const PptxBlockEditor: React.FC<Props> = ({
   onExtractPage,
   onProjectStop,
   onChangePackage,
+  onPackageRePrepared,
 }) => {
   useUiTranslation('control');
   const block = slide.pptx!;
 
-  const [layout, setLayout] = useState<'horizontal' | 'vertical'>('horizontal');
+  const [layout, setLayout] = useState<'horizontal' | 'grid' | 'vertical'>('horizontal');
   const [showAllPages, setShowAllPages] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [previewStop, setPreviewStop] = useState<PptxStop | null>(null);
   const [expandedStepsPages, setExpandedStepsPages] = useState<Record<number, boolean>>({});
+  const [repreparingTiming, setRepreparingTiming] = useState(false);
+  const [timingPrepareError, setTimingPrepareError] = useState<string | null>(null);
 
   const includedStops = useMemo(() => getIncludedPptxStops(block, manifest), [block, manifest]);
   const includedSet = useMemo(() => new Set(includedStops.map(stopKey)), [includedStops]);
@@ -128,7 +135,7 @@ export const PptxBlockEditor: React.FC<Props> = ({
 
   return (
     <section
-      className="space-y-2.5"
+      className="min-w-0 max-w-full overflow-hidden space-y-2.5"
       onKeyDown={(e) => e.stopPropagation()}
       aria-label={translate('control:PptxBlockEditor.editor', 'Editar presentación PPTX')}
     >
@@ -166,6 +173,19 @@ export const PptxBlockEditor: React.FC<Props> = ({
             >
               <Columns3 size={12} />
               <span>{translate('control:PptxBlockEditor.horizontal', 'Horizontal')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setLayout('grid')}
+              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] cursor-pointer ${
+                layout === 'grid'
+                  ? 'bg-amber-600 text-white font-semibold'
+                  : 'text-gray-400 hover:text-white'
+              }`}
+              title={translate('control:PptxBlockEditor.gridView', 'Vista cuadrícula')}
+            >
+              <LayoutGrid size={12} />
+              <span>{translate('control:PptxBlockEditor.grid', 'Cuadrícula')}</span>
             </button>
             <button
               type="button"
@@ -305,15 +325,67 @@ export const PptxBlockEditor: React.FC<Props> = ({
               </option>
             </select>
           </label>
+          {!hasPptxTiming(manifest) && (() => {
+            const needsAcceptance = manifest.diagnostics.some(
+              (d) => d.code === 'TIMING_CONFLICT_REQUIRES_ACCEPTANCE',
+            );
+            const hasVideo = manifest.resources.some((r) => r.mediaType.startsWith('video/'));
+            return (
+              <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 rounded border border-amber-900/50 bg-amber-950/20 px-2.5 py-1.5 text-[11px] text-amber-200">
+                <span>
+                  {hasVideo
+                    ? 'Tiempos grabados no disponibles: la presentación contiene vídeo incrustado.'
+                    : needsAcceptance
+                      ? 'Hay pequeños solapamientos entre clics y animaciones. Acepta los tiempos ajustados para habilitar reproducción temporizada y audio vinculado.'
+                      : 'Tiempos grabados no disponibles en este paquete.'}
+                </span>
+                {needsAcceptance && sourceName && onPackageRePrepared && (
+                  <button
+                    type="button"
+                    disabled={repreparingTiming}
+                    onClick={async () => {
+                      setTimingPrepareError(null);
+                      setRepreparingTiming(true);
+                      try {
+                        const result = await preparePptxSource(sourceName, {
+                          acceptTimingAdjustments: true,
+                        });
+                        if (!result.ok) {
+                          setTimingPrepareError(result.message);
+                          return;
+                        }
+                        onPackageRePrepared(result.package);
+                      } catch (err) {
+                        setTimingPrepareError(
+                          err instanceof Error ? err.message : 'Error aceptando tiempos',
+                        );
+                      } finally {
+                        setRepreparingTiming(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded bg-amber-700 hover:bg-amber-600 px-2 py-1 text-[11px] font-semibold text-white disabled:opacity-40 cursor-pointer"
+                  >
+                    {repreparingTiming && <Loader2 size={11} className="animate-spin" />}
+                    <span>Aceptar tiempos ajustados y habilitar</span>
+                  </button>
+                )}
+                {timingPrepareError && (
+                  <span className="w-full text-red-300">{timingPrepareError}</span>
+                )}
+              </div>
+            );
+          })()}
         </div>
       )}
 
-      {/* Sub-slide visual strip: Horizontal filmstrip or Vertical list */}
+      {/* Sub-slide visual strip: Horizontal filmstrip, Flex Grid, or Vertical list */}
       <div
         className={
           layout === 'horizontal'
-            ? 'flex gap-2.5 overflow-x-auto pb-2 pt-0.5 scrollbar-thin'
-            : 'flex flex-col gap-2 max-h-[34rem] overflow-y-auto pe-1 scrollbar-thin'
+            ? 'flex w-full max-w-full gap-2.5 overflow-x-auto pb-2 pt-0.5 scrollbar-thin'
+            : layout === 'grid'
+              ? 'flex flex-wrap gap-2.5 pt-0.5 max-h-[34rem] overflow-y-auto pe-1 scrollbar-thin'
+              : 'flex flex-col gap-2 max-h-[34rem] overflow-y-auto pe-1 scrollbar-thin'
         }
       >
         {visiblePages.map((pageIndex) => {
@@ -342,7 +414,9 @@ export const PptxBlockEditor: React.FC<Props> = ({
               } ${
                 layout === 'horizontal'
                   ? 'w-52 shrink-0 flex flex-col'
-                  : 'w-full flex flex-col sm:flex-row gap-3 p-2'
+                  : layout === 'grid'
+                    ? 'w-48 sm:w-52 flex flex-col'
+                    : 'w-full flex flex-col sm:flex-row gap-3 p-2'
               }`}
             >
               {/* Thumbnail */}
@@ -399,7 +473,7 @@ export const PptxBlockEditor: React.FC<Props> = ({
               {/* Card actions & optional animation steps */}
               <div
                 className={`flex flex-col justify-between gap-1.5 ${
-                  layout === 'horizontal' ? 'p-2' : 'flex-1 min-w-0 py-0.5'
+                  layout === 'vertical' ? 'flex-1 min-w-0 py-0.5' : 'p-2'
                 }`}
               >
                 <div className="flex flex-wrap items-center gap-1">
@@ -536,7 +610,7 @@ export const PptxBlockEditor: React.FC<Props> = ({
               </button>
             </div>
           </div>
-          <div className="aspect-video w-full overflow-hidden rounded bg-black">
+          <div className="mx-auto aspect-video w-full max-h-[540px] max-w-[960px] overflow-hidden rounded bg-black">
             <LazyPptxSlideHost
               slide={slide}
               isPreview
