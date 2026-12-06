@@ -110,13 +110,19 @@ export async function fetchPptxPackageCatalog(signal?: AbortSignal): Promise<Ppt
   };
 }
 
-export async function preparePptxSource(fileName: string, signal?: AbortSignal): Promise<PptxPrepareResult> {
+export async function preparePptxSource(
+  fileName: string,
+  options?: { acceptTimingAdjustments?: boolean; signal?: AbortSignal },
+): Promise<PptxPrepareResult> {
   const res = await fetch('/api/pptx/prepare', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({ fileName }),
-    signal,
+    body: JSON.stringify({
+      fileName,
+      acceptTimingAdjustments: options?.acceptTimingAdjustments === true,
+    }),
+    signal: options?.signal,
   });
   if (!res.ok) {
     const err = await parseErrorBody(res, `No se pudo preparar el archivo PPTX (${res.status})`);
@@ -144,6 +150,31 @@ export async function uploadPptxFile(file: File, signal?: AbortSignal): Promise<
   }
   const body = (await res.json()) as { fileName: string; package: PptxPackageSummary };
   return { ok: true, fileName: body.fileName, package: body.package };
+}
+
+export async function deletePptxPackage(
+  packageId: string,
+  signal?: AbortSignal,
+): Promise<{ ok: true; packageId: string } | ({ ok: false } & PptxManifestError)> {
+  if (!PPTX_SHA256_RE.test(packageId)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'PPTX_PACKAGE_INVALID_ID',
+      message: 'Identificador de paquete PPTX inválido',
+    };
+  }
+  const res = await fetch(`/api/pptx/packages/${encodeURIComponent(packageId)}`, {
+    method: 'DELETE',
+    credentials: 'same-origin',
+    headers: { Accept: 'application/json' },
+    signal,
+  });
+  if (!res.ok) {
+    const err = await parseErrorBody(res, `No se pudo borrar el paquete PPTX (${res.status})`);
+    return { ok: false, ...err };
+  }
+  return { ok: true, packageId };
 }
 
 export async function fetchPublicPptxManifest(

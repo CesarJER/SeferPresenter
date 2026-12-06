@@ -1,6 +1,7 @@
-import React, { useRef, useState } from 'react';
-import { FileUp, Loader2, Presentation as PresentationIcon, RefreshCw, Sparkles } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import { FileUp, Loader2, Presentation as PresentationIcon, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
 import {
+  deletePptxPackage,
   preparePptxSource,
   uploadPptxFile,
   type PptxPackageCatalogResult,
@@ -29,9 +30,40 @@ export const PptxPackagePicker: React.FC<Props> = ({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const packages = catalog?.packages ?? [];
+  const packages = useMemo(() => {
+    const bySource = new Map<string, PptxPackageSummary>();
+    for (const pkg of catalog?.packages ?? []) {
+      const key = pkg.sourceSha256 || pkg.sourceName || pkg.packageId;
+      const existing = bySource.get(key);
+      if (!existing || (!existing.capabilities?.timed && pkg.capabilities?.timed)) {
+        bySource.set(key, pkg);
+      }
+    }
+    return Array.from(bySource.values());
+  }, [catalog?.packages]);
   const sources = catalog?.sources ?? [];
   const pendingSources = sources.filter((src) => !src.preparedPackageId);
+
+  const handleDeletePackage = async (pkg: PptxPackageSummary) => {
+    const displayName = pkg.sourceName || pkg.packageId.slice(0, 12);
+    if (!window.confirm(translate('control:PptxPicker.confirmDelete', '¿Borrar el paquete preparado «{{name}}»?', { name: displayName }))) {
+      return;
+    }
+    setErrorMsg(null);
+    setBusyKey(`delete:${pkg.packageId}`);
+    try {
+      const result = await deletePptxPackage(pkg.packageId);
+      if (!result.ok) {
+        setErrorMsg(result.message);
+        return;
+      }
+      onReloadCatalog?.();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Error borrando paquete PPTX');
+    } finally {
+      setBusyKey(null);
+    }
+  };
 
   const handleUploadChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -147,23 +179,45 @@ export const PptxPackagePicker: React.FC<Props> = ({
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
             {packages.map((pkg, idx) => (
-              <button
+              <div
                 key={pkg.packageId}
-                type="button"
-                disabled={busyKey !== null}
-                onClick={() => onSelectPackage(pkg)}
-                className="flex items-center justify-between gap-2 rounded border border-gray-700 bg-gray-900/90 hover:border-amber-500 hover:bg-gray-800 px-2.5 py-2 text-start transition-colors cursor-pointer"
+                className="flex items-center gap-1 rounded border border-gray-700 bg-gray-900/90 hover:border-amber-500 transition-colors"
               >
-                <span className="truncate text-xs font-semibold text-gray-100">
-                  {pkg.sourceName ||
-                    translate('control:PresentationEditor.unnamedPptxPackage', 'Paquete PPTX {{number}}', {
-                      number: idx + 1,
-                    })}
-                </span>
-                <span className="shrink-0 text-[11px] text-amber-300 font-medium">
-                  {pkg.pageCount} pág.
-                </span>
-              </button>
+                <button
+                  type="button"
+                  disabled={busyKey !== null}
+                  onClick={() => onSelectPackage(pkg)}
+                  className="flex flex-1 min-w-0 items-center justify-between gap-2 px-2.5 py-2 text-start hover:bg-gray-800 rounded-s cursor-pointer"
+                >
+                  <span className="truncate text-xs font-semibold text-gray-100">
+                    {pkg.sourceName ||
+                      translate('control:PresentationEditor.unnamedPptxPackage', 'Paquete PPTX {{number}}', {
+                        number: idx + 1,
+                      })}
+                  </span>
+                  <span className="shrink-0 flex items-center gap-1.5 text-[11px] text-amber-300 font-medium">
+                    {pkg.capabilities?.timed && (
+                      <span className="rounded bg-emerald-950/70 border border-emerald-700/50 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                        Temporizado
+                      </span>
+                    )}
+                    <span>{pkg.pageCount} pág.</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busyKey !== null}
+                  onClick={() => handleDeletePackage(pkg)}
+                  className="shrink-0 p-2 text-gray-400 hover:text-red-400 hover:bg-gray-800 rounded-e disabled:opacity-40 cursor-pointer"
+                  title={translate('control:PptxPicker.deletePackage', 'Borrar paquete preparado')}
+                >
+                  {busyKey === `delete:${pkg.packageId}` ? (
+                    <Loader2 size={12} className="animate-spin" />
+                  ) : (
+                    <Trash2 size={12} />
+                  )}
+                </button>
+              </div>
             ))}
           </div>
         </div>

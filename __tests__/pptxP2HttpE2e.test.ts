@@ -707,5 +707,50 @@ describe('P2 HTTP + WebSocket + SSE End-to-End Integration', () => {
     const prepared = (await prepRes.json()) as { ok: boolean; package: { packageId: string; pageCount: number } };
     expect(prepared.ok).toBe(true);
     expect(prepared.package.pageCount).toBe(1);
+
+    // Delete unused prepared package succeeds while keeping original in private/pptx
+    const delUnused = await fetch(`${baseUrl}/api/pptx/packages/${prepared.package.packageId}`, {
+      method: 'DELETE',
+    });
+    expect(delUnused.status).toBe(200);
+    expect(fs.existsSync(path.join(dataDir, 'private', 'pptx', 'Manual.pptx'))).toBe(true);
+    expect(fs.existsSync(path.join(dataDir, 'public', 'pptx', 'packages', prepared.package.packageId))).toBe(false);
+
+    // Deleting a package referenced by a saved presentation returns 409
+    const initEtag = (await fetch(`${baseUrl}/api/presentations`)).headers.get('etag')!;
+    const saveRes = await postJson(
+      baseUrl,
+      '/api/presentations',
+      [
+        {
+          id: 'pres-ref',
+          title: 'En Uso',
+          background: '',
+          mode: 'standard',
+          fontScale: 1,
+          slides: [
+            {
+              id: 's-ref',
+              label: '1',
+              lines: [],
+              type: 'pptx',
+              pptx: {
+                packageId: uploaded.package.packageId,
+                range: { first: { pageIndex: 0, completedGroups: 0 }, last: { pageIndex: 1, completedGroups: 0 } },
+                excludedStops: [],
+                playback: 'manual',
+                background: { mode: 'none' },
+              },
+            },
+          ],
+        },
+      ],
+      { 'If-Match': initEtag },
+    );
+    expect(saveRes.status).toBe(200);
+    const delInUse = await fetch(`${baseUrl}/api/pptx/packages/${uploaded.package.packageId}`, {
+      method: 'DELETE',
+    });
+    expect(delInUse.status).toBe(409);
   }, 20000);
 });

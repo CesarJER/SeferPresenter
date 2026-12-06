@@ -257,7 +257,7 @@ export const createPptxPackageRegistry = ({ dataDir, moduleDir }) => {
     return sources
   }
 
-  const prepareSourceFile = async (fileName) => {
+  const prepareSourceFile = async (fileName, { acceptTimingAdjustments = false } = {}) => {
     if (!isValidSourceFileName(fileName)) {
       return { ok: false, status: 400, code: 'PPTX_SOURCE_INVALID_NAME', message: 'Invalid PPTX file name' }
     }
@@ -287,6 +287,7 @@ export const createPptxPackageRegistry = ({ dataDir, moduleDir }) => {
         dataDir,
         sourceFile: resolvedSource,
         moduleRoot: moduleDir,
+        profile: acceptTimingAdjustments ? { acceptTimingAdjustments: true } : undefined,
       })
       if (result?.status !== 'READY' || !result.manifest) {
         return {
@@ -450,11 +451,26 @@ export const createPptxPackageRegistry = ({ dataDir, moduleDir }) => {
     return { manifestsByPackageId, errorsByPackageId }
   }
 
-  const validateCatalogReferences = async (presentations) => {
+  const validateCatalogReferences = async (presentations, existingPresentations = null) => {
+    const existingBlocks = new Map()
+    if (Array.isArray(existingPresentations)) {
+      for (const pres of existingPresentations) {
+        for (const slide of pres?.slides || []) {
+          if (slide?.type === 'pptx' && slide?.pptx && typeof pres?.id === 'string' && typeof slide?.id === 'string') {
+            existingBlocks.set(`${pres.id}::${slide.id}`, JSON.stringify(slide.pptx))
+          }
+        }
+      }
+    }
+
     const pptxBlocks = []
     presentations.forEach((pres, presIndex) => {
       ;(pres?.slides || []).forEach((slide, slideIndex) => {
         if (slide?.type === 'pptx' && slide?.pptx) {
+          const key = typeof pres?.id === 'string' && typeof slide?.id === 'string' ? `${pres.id}::${slide.id}` : null
+          if (key && existingBlocks.get(key) === JSON.stringify(slide.pptx)) {
+            return
+          }
           pptxBlocks.push({
             path: `presentations[${presIndex}].slides[${slideIndex}].pptx`,
             block: slide.pptx,
@@ -607,12 +623,107 @@ export const createPptxPackageRegistry = ({ dataDir, moduleDir }) => {
     return { manifestsByPackageId, errorsByPackageId }
   }
 
+  const writeJsonAtomic = (filePath, value) => {
+    const dir = path.dirname(filePath)
+    fs.mkdirSync(dir, { recursive: true })
+    const tmp = path.join(dir, `.${path.basename(filePath)}.${process.pid}.${randomUUID()}.tmp`)
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(value), { encoding: 'utf8', flag: 'wx' })
+      fs.renameSync(tmp, filePath)
+    } finally {
+      if (fs.existsSync(tmp)) fs.rmSync(tmp, { force: true })
+    }
+  }
+
+  const deletePackage = async (packageId, presentations = []) => {
+    if (typeof packageId !== 'string' || !PPTX_SHA256_PATTERN.test(packageId)) {
+      return { ok: false, status: 400, code: 'PPTX_PACKAGE_INVALID_ID', message: 'Invalid packageId format' }
+    }
+
+    const usedInTitles = []
+    for (const pres of presentations || []) {
+      const uses = (pres?.slides || []).some(
+        (slide) => slide?.type === 'pptx' && slide?.pptx?.packageId === packageId,
+      )
+      if (uses) usedInTitles.push(pres.title || pres.id || 'Sin título')
+    }
+    if (usedInTitles.length > 0) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'PPTX_PACKAGE_IN_USE',
+        message: `El paquete está en uso por: ${usedInTitles.join(', ')}`,
+      }
+    }
+
+    const availability = await loadManifestModule()
+    if (!availability.available || !availability.api?.resolvePathInsideRoot) {
+      return {
+        ok: false,
+        status: 503,
+        code: availability.reason || 'PPTX_MODULE_UNAVAILABLE',
+        message: availability.message || 'Optional PPTX module is not available',
+      }
+    }
+
+    const packagesRoot = path.resolve(dataDir, 'public', 'pptx', 'packages')
+    const packageDir = availability.api.resolvePathInsideRoot(packagesRoot, packageId)
+    if (!packageDir || !fs.existsSync(packageDir)) {
+      return { ok: false, status: 404, code: 'PPTX_PACKAGE_NOT_FOUND', message: 'PPTX package not found' }
+    }
+    const stat = fs.lstatSync(packageDir)
+    if (!stat.isDirectory() || stat.isSymbolicLink()) {
+      return { ok: false, status: 404, code: 'PPTX_PACKAGE_INVALID', message: 'Invalid PPTX package directory' }
+    }
+
+    fs.rmSync(packageDir, { recursive: true, force: true })
+
+    const publicIndexPath = path.join(packagesRoot, 'index.json')
+    if (fs.existsSync(publicIndexPath)) {
+      try {
+        const publicIndex = JSON.parse(fs.readFileSync(publicIndexPath, 'utf8'))
+        if (publicIndex?.packages && typeof publicIndex.packages === 'object' && packageId in publicIndex.packages) {
+          delete publicIndex.packages[packageId]
+          writeJsonAtomic(publicIndexPath, publicIndex)
+        }
+      } catch {
+        // Keep best-effort cleanup on index.json.
+      }
+    }
+
+    const processingIndexPath = path.join(dataDir, 'private', 'pptx-processing', 'index.json')
+    if (fs.existsSync(processingIndexPath)) {
+      try {
+        const processingIndex = JSON.parse(fs.readFileSync(processingIndexPath, 'utf8'))
+        if (processingIndex?.entries && typeof processingIndex.entries === 'object') {
+          let changed = false
+          for (const [key, entry] of Object.entries(processingIndex.entries)) {
+            if (entry?.packageId === packageId) {
+              delete processingIndex.entries[key]
+              changed = true
+            }
+          }
+          if (changed) writeJsonAtomic(processingIndexPath, processingIndex)
+        }
+      } catch {
+        // Keep best-effort cleanup on processing index.
+      }
+    }
+
+    for (const [assetUrl, ownerId] of knownAssetOwners.entries()) {
+      if (ownerId === packageId) knownAssetOwners.delete(assetUrl)
+    }
+
+    return { ok: true, packageId }
+  }
+
   return {
     getModuleAvailability: loadManifestModule,
     listPackages,
     listSourceFiles,
     prepareSourceFile,
     uploadAndPrepare,
+    deletePackage,
     verifyPackage,
     verifyPackageSync,
     getManifest: async (packageId) => {

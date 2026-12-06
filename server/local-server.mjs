@@ -1232,7 +1232,9 @@ const handleApi = async (req, res, url) => {
   if (url.pathname === '/api/pptx/prepare' && req.method === 'POST') {
     try {
       const body = JSON.parse(await readBody(req) || '{}')
-      const result = await pptxRegistry.prepareSourceFile(body.fileName)
+      const result = await pptxRegistry.prepareSourceFile(body.fileName, {
+        acceptTimingAdjustments: body.acceptTimingAdjustments === true,
+      })
       if (!result.ok) {
         sendJson(res, result.status || 422, { code: result.code, error: result.message })
         return true
@@ -1276,6 +1278,16 @@ const handleApi = async (req, res, url) => {
     return true
   }
 
+  if (pptxPkgMatch && req.method === 'DELETE') {
+    const result = await pptxRegistry.deletePackage(pptxPkgMatch[1], readPresentationsCache())
+    if (!result.ok) {
+      sendJson(res, result.status || 400, { code: result.code, error: result.message })
+      return true
+    }
+    sendJson(res, 200, result)
+    return true
+  }
+
   if (url.pathname.startsWith('/api/pptx/')) {
     sendJson(res, 404, { error: 'Not found' })
     return true
@@ -1300,12 +1312,13 @@ const handleApi = async (req, res, url) => {
         sendJson(res, 400, { error: `Invalid presentations payload: ${formatValidationError(validation)}` })
         return true
       }
-      const refCheck = await pptxRegistry.validateCatalogReferences(validation.value)
+      const existingCatalog = readPresentationsCache()
+      const refCheck = await pptxRegistry.validateCatalogReferences(validation.value, existingCatalog)
       if (!refCheck.ok) {
         sendJson(res, refCheck.status || 400, { code: refCheck.code, error: refCheck.message })
         return true
       }
-      if (!requireCatalogRevision(req, res, readPresentationsCache())) return true
+      if (!requireCatalogRevision(req, res, existingCatalog)) return true
       const presentations = normalizePresentations(validation.value)
       persistJson(seferDataPaths.presentations, presentations)
       presentationsRawHash = null
