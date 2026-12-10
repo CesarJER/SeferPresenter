@@ -52,6 +52,10 @@ COPY --from=builder --chown=node:node /app/package.json /app/package-lock.json .
 # Install only production dependencies
 RUN npm ci --omit=dev
 
+COPY --chown=node:node modules/pptx/package.json modules/pptx/package-lock.json ./modules/pptx/
+RUN npm ci --prefix ./modules/pptx --omit=dev --ignore-scripts
+COPY --chown=node:node modules/pptx/index.mjs modules/pptx/manifest.mjs modules/pptx/preparer.mjs modules/pptx/THIRD_PARTY_NOTICES.md ./modules/pptx/
+
 # Copy build output, server, and neutral product assets
 COPY --from=builder --chown=node:node /app/dist ./dist
 COPY --from=builder --chown=node:node /app/server ./server

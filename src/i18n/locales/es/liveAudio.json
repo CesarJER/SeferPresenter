@@ -94,6 +94,7 @@
   "LiveAudioParticipantRow.approve": "Aprobar",
   "LiveAudioParticipantRow.allowMicrophone": "Permitir micrófono",
   "LiveAudioParticipantRow.allow": "Permitir",
+  "LiveAudioParticipantRow.reconnectAudio": "Reconectar audio",
   "LiveAudioParticipantRow.muteTrack": "Silenciar track",
   "LiveAudioParticipantRow.microphoneClosedOrMuted": "Micro cerrado o silenciado",
   "LiveAudioParticipantRow.mute": "Silenciar",

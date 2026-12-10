@@ -38,6 +38,9 @@ import { validateAudioSyncMaps, validatePresentationList } from './utils/validat
 import { generateQuizSubslides } from './utils/quizUtils';
 import { generatePresentationSteps } from './utils/navigationUtils';
 import { registerScopedServiceWorker } from './utils/pwaUpdate';
+import type { PptxProjectionState } from './types/pptx';
+import { usePptxManifests } from './features/pptx/pptxPackagesApi';
+import { createSelectStepCommand } from './utils/pptxNavigation';
 
 function ControlApp() {
   useUiTranslation('control');
@@ -66,11 +69,13 @@ function ControlApp() {
   const [appMode, setAppMode] = useState<AppMode>('slides');
   const [scriptureState, setScriptureState] = useState<ScriptureNavState | null>(null);
   const [quizState, setQuizState] = useState<QuizSyncState | null>(null);
+  const [pptxState, setPptxState] = useState<PptxProjectionState | null>(null);
+  const [currentStepIndex, setCurrentStepIndex] = useState<number>(0);
   const [autoduckState, setAutoduckState] = useState<AutoduckState>({ enabled: false, factor: 0.2 });
 
   const currentPresentationRef = useRef<Presentation | null>(currentPresentation);
   const currentSlideIndexRef = useRef(currentSlideIndex);
-  const currentStepIndexRef = useRef(0);
+  const currentStepIndexRef = useRef(currentStepIndex);
   const backgroundLockRef = useRef(backgroundLock);
   const lockedBackgroundValueRef = useRef(lockedBackgroundValue);
   const userSelectedBackgroundRef = useRef(userSelectedBackground);
@@ -79,6 +84,7 @@ function ControlApp() {
   const appModeRef = useRef<AppMode>(appMode);
   const scriptureStateRef = useRef<ScriptureNavState | null>(scriptureState);
   const quizStateRef = useRef<QuizSyncState | null>(quizState);
+  const pptxStateRef = useRef<PptxProjectionState | null>(pptxState);
   const autoduckStateRef = useRef<AutoduckState>(autoduckState);
   const clientIdRef = useRef(makeClientId());
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -88,9 +94,23 @@ function ControlApp() {
     void registerScopedServiceWorker('/control');
   }, []);
 
+  const manifestsInput = useMemo(
+    () => (currentPresentation ? [...presentations, currentPresentation] : presentations),
+    [presentations, currentPresentation],
+  );
+  const {
+    manifestsByPackageId: pptxManifests,
+    errorsByPackageId: pptxManifestErrors,
+    reloadManifests: reloadPptxManifests,
+  } = usePptxManifests(manifestsInput);
+  const pptxManifestsRef = useRef(pptxManifests);
+  pptxManifestsRef.current = pptxManifests;
+  pptxStateRef.current = pptxState;
+  currentStepIndexRef.current = currentStepIndex;
+
   const steps = useMemo(() => {
-    return currentPresentation ? generatePresentationSteps(currentPresentation) : [];
-  }, [currentPresentation]);
+    return currentPresentation ? generatePresentationSteps(currentPresentation, pptxManifests) : [];
+  }, [currentPresentation, pptxManifests]);
 
   const activeSlide = currentPresentation && currentSlideIndex >= 0 && currentSlideIndex < currentPresentation.slides.length 
     ? currentPresentation.slides[currentSlideIndex] 
@@ -174,10 +194,14 @@ function ControlApp() {
     appModeRef,
     scriptureStateRef,
     quizStateRef,
+    pptxStateRef,
     autoduckStateRef,
     setCurrentPresentation,
     setCurrentSlideIndex,
-    setCurrentStepIndex: (idx) => { currentStepIndexRef.current = idx; },
+    setCurrentStepIndex: (idx) => {
+      currentStepIndexRef.current = idx;
+      setCurrentStepIndex(idx);
+    },
     setBackgroundLock,
     setLockedBackgroundValue,
     setUserSelectedBackground,
@@ -187,6 +211,7 @@ function ControlApp() {
     setAudioState,
     setAudioSyncMaps,
     setQuizState,
+    setPptxState,
     setAutoduckState,
     onAudioTimelineState: setAudioTimeline,
   });
@@ -308,18 +333,19 @@ function ControlApp() {
         const p = currentPresentationRef.current;
         if (!p) return;
         e.preventDefault();
-        const stepsList = generatePresentationSteps(p);
+        const stepsList = generatePresentationSteps(p, pptxManifestsRef.current);
         const nextStepIdx = Math.min(currentStepIndexRef.current + 1, stepsList.length - 1);
         if (nextStepIdx > currentStepIndexRef.current) {
-          emitCommand({ command: 'SELECT_STEP', stepIndex: nextStepIdx });
+          emitCommand(createSelectStepCommand(p, stepsList, nextStepIdx));
         }
       } else if (e.key === 'ArrowLeft') {
         const p = currentPresentationRef.current;
         if (!p) return;
         e.preventDefault();
+        const stepsList = generatePresentationSteps(p, pptxManifestsRef.current);
         const prevStepIdx = Math.max(currentStepIndexRef.current - 1, 0);
         if (prevStepIdx < currentStepIndexRef.current) {
-          emitCommand({ command: 'SELECT_STEP', stepIndex: prevStepIdx });
+          emitCommand(createSelectStepCommand(p, stepsList, prevStepIdx));
         }
       }
     };
@@ -419,6 +445,12 @@ function ControlApp() {
         backgrounds={backgrounds}
         currentPresentation={currentPresentation}
         currentSlideIndex={currentSlideIndex}
+        steps={steps}
+        currentStepIndex={currentStepIndex}
+        onSelectStep={(stepIdx) => emitCommand(createSelectStepCommand(currentPresentationRef.current, steps, stepIdx))}
+        pptxState={pptxState}
+        pptxManifestErrors={pptxManifestErrors}
+        onReloadPptxManifests={reloadPptxManifests}
         activeBackground={activeBackground}
         backgroundLock={backgroundLock}
         onToggleBackgroundLock={(locked) => emitCommand({ command: 'TOGGLE_BG_LOCK', locked })}
@@ -505,7 +537,7 @@ function ControlApp() {
             (s) => s.slideIndex === currentSlideIndex && s.type === 'quiz' && s.subslideIndex === idx
           );
           if (foundIdx >= 0) {
-            emitCommand({ command: 'SELECT_STEP', stepIndex: foundIdx });
+            emitCommand(createSelectStepCommand(currentPresentation, steps, foundIdx));
           } else {
             emitCommand({ command: 'QUIZ_SELECT_SUBSLIDE', index: idx });
           }
@@ -521,7 +553,7 @@ function ControlApp() {
               (s) => s.slideIndex === currentSlideIndex && s.type === 'quiz' && s.subslideIndex === answerIndex
             );
             if (foundIdx >= 0) {
-              emitCommand({ command: 'SELECT_STEP', stepIndex: foundIdx });
+              emitCommand(createSelectStepCommand(currentPresentation, steps, foundIdx));
               return;
             }
           }

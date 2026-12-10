@@ -38,6 +38,7 @@ export function useAudienceParticipationOwner({ access, audienceSession, wsStatu
   const [submittedAlias, setSubmittedAlias] = useState<string | null>(null);
   const lastPrivateProfileSignatureRef = useRef('');
   const [mediaStatus, setMediaStatus] = useState(unavailableMedia);
+  const [audioReconnectRevision, setAudioReconnectRevision] = useState(0);
   const currentAccessRef = useRef(access);
   currentAccessRef.current = access;
   const mountedRef = useRef(true);
@@ -77,6 +78,12 @@ export function useAudienceParticipationOwner({ access, audienceSession, wsStatu
         }]);
       } else if (payload.type === 'VISIBLE_ACTIVE_PARTICIPANTS' && canViewActiveParticipants && Array.isArray(payload.participants)) {
         setVisibleParticipants(payload.participants.filter((value): value is string => typeof value === 'string'));
+      } else if (payload.type === 'RECONNECT_AUDIO') {
+        if (!currentAccessRef.current.authorized || !currentAccessRef.current.isCurrentWsBinding()
+          || !isActive || isKicked || payload.presentationSessionId !== currentAccessRef.current.presentationSessionId) return;
+        setIsWordGranted(false);
+        setIsPendingWord(false);
+        setAudioReconnectRevision(value => value + 1);
       } else if (payload.type === 'SET_MICROPHONE_CONFIG') {
         setMicrophoneConfig(previous => ({ ...previous,
           ...(typeof payload.volume === 'number' ? { volume: payload.volume } : {}),
@@ -232,7 +239,7 @@ export function useAudienceParticipationOwner({ access, audienceSession, wsStatu
 
   return {
     audienceSession, socialReady, canParticipate, activate, leave, requestWord, cancelRequest, sendPrivateMessage, changeAliasVisibility,
-    setMediaStatus,
+    setMediaStatus, audioReconnectRevision,
     participantId, privateSignals, sendSessionMessage, submittedAlias, setSubmittedAlias,
     lastPrivateProfileSignatureRef,
     receivedControlMessages, dismissControlMessage, microphoneConfig,

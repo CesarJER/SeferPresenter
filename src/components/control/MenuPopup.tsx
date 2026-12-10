@@ -2,7 +2,14 @@ import { translate } from '../../i18n/runtime';
 import { sameValue } from '../../utils/catalogMerge';
 import { useUiTranslation } from '../../i18n/useUiTranslation';
 import React, { useCallback, useEffect, useState, useRef } from 'react';
-import type { Presentation, QuizData, Slide, VideoState, AppMode, ScriptureNavState } from '../../types/presentation';
+import type { Presentation, PresentationStep, QuizData, Slide, VideoState, AppMode, ScriptureNavState } from '../../types/presentation';
+import type { PptxProjectionState } from '../../types/pptx';
+import {
+  fetchPptxPackageCatalog,
+  type PptxManifestError,
+  type PptxPackageCatalogResult,
+  type PptxPackageSummary,
+} from '../../features/pptx/pptxPackagesApi';
 import type { SeferReaderState } from '../../types/scripture';
 import { transliterateText } from '../../utils/transliterate';
 import { parseMediaSlideString, serializeMediaToText } from '../../utils/mediaUtils';
@@ -106,6 +113,12 @@ interface MenuPopupProps {
   wsStatus?: WebSocketConnectionStatus;
   controlSessionId?: string | null;
   audioOutputId?: string;
+  steps?: PresentationStep[];
+  currentStepIndex?: number;
+  onSelectStep?: (stepIndex: number) => void;
+  pptxState?: PptxProjectionState | null;
+  pptxManifestErrors?: ReadonlyMap<string, PptxManifestError>;
+  onReloadPptxManifests?: () => void;
 }
 
 const isTitleSlide = (slide: Slide) =>
@@ -194,6 +207,12 @@ const MenuPopup: React.FC<MenuPopupProps> = ({
   wsStatus,
   controlSessionId,
   audioOutputId,
+  steps = [],
+  currentStepIndex = 0,
+  onSelectStep,
+  pptxState = null,
+  pptxManifestErrors,
+  onReloadPptxManifests,
 }) => {
   useUiTranslation('control');
   const controllerAnswers = useControllerAnswers(currentPresentation?.id ?? null);
@@ -351,6 +370,34 @@ const MenuPopup: React.FC<MenuPopupProps> = ({
   const [editorMode, setEditorMode] = useState<'list' | 'edit'>('list');
   const [isSavingPresentation, setIsSavingPresentation] = useState(false);
   const [expandedRows, setExpandedRows] = useState<Record<string, boolean>>({});
+  const [pptxCatalog, setPptxCatalog] = useState<PptxPackageCatalogResult | null>(null);
+  const [pptxCatalogLoading, setPptxCatalogLoading] = useState(false);
+
+  const loadPptxCatalog = useCallback(async () => {
+    setPptxCatalogLoading(true);
+    try {
+      const result = await fetchPptxPackageCatalog();
+      setPptxCatalog(result);
+    } catch (error) {
+      setPptxCatalog({
+        available: false,
+        status: 'ERROR',
+        reason: 'PPTX_CATALOG_FETCH_ERROR',
+        message: error instanceof Error ? error.message : 'Error consultando paquetes PPTX',
+        packages: [],
+        errors: [],
+      });
+    } finally {
+      setPptxCatalogLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (editorMode === 'edit') {
+      void loadPptxCatalog();
+      onReloadPptxManifests?.();
+    }
+  }, [editorMode, loadPptxCatalog, onReloadPptxManifests]);
 
   useEffect(() => {
     fetch('/api/public-catalogs')
@@ -607,6 +654,10 @@ const MenuPopup: React.FC<MenuPopupProps> = ({
 
   const toggleEditMode = async () => {
     if (isTableMode) {
+      if (slides.some((slide) => slide.type === 'pptx')) {
+        alert('Las presentaciones con bloques PPTX deben editarse en vista Tabla.');
+        return;
+      }
       // De Tabla a Texto Rápido:
       if (mode === 'standard') {
         setStandardText(getStandardTextFromSlides(slides));
@@ -743,9 +794,49 @@ const MenuPopup: React.FC<MenuPopupProps> = ({
     setSlides([...slides, newSlide]);
   };
 
+  const handleAddPptxSlide = (pkg?: PptxPackageSummary) => {
+    const randomSuffix = Math.random().toString(36).substring(2, 9);
+    const newId = `slide-pptx-${slides.length}-${Date.now()}-${randomSuffix}`;
+    const newLabel = slides.length.toString();
+    if (!pkg) {
+      setSlides([
+        ...slides,
+        {
+          id: newId,
+          label: newLabel,
+          lines: [],
+          type: 'pptx',
+        },
+      ]);
+      return;
+    }
+    if (!pkg.firstStop || !pkg.lastStop) {
+      alert('El paquete PPTX seleccionado no contiene paradas válidas.');
+      return;
+    }
+    const newSlide: Slide = {
+      id: newId,
+      label: newLabel,
+      lines: [],
+      type: 'pptx',
+      pptx: {
+        packageId: pkg.packageId,
+        range: {
+          first: { ...pkg.firstStop },
+          last: { ...pkg.lastStop },
+        },
+        excludedStops: [],
+        playback: 'manual',
+        background: { mode: 'none' },
+      },
+    };
+    setSlides([...slides, newSlide]);
+  };
+
   const handleChangeSlideType = (idx: number, newType: Slide['type']) => {
     const updated = [...slides];
     const slide = { ...updated[idx] };
+    delete slide.pptx;
 
     if (newType === 'text') {
       delete slide.type;
@@ -808,6 +899,20 @@ const MenuPopup: React.FC<MenuPopupProps> = ({
     } else if (newType === 'tanaj' || newType === 'sefer') {
       slide.type = newType;
       delete slide.quizData;
+    } else if (newType === 'pptx') {
+      slide.type = 'pptx';
+      delete slide.quizData;
+      delete slide.mediaSrc;
+      delete slide.mediaVolume;
+      delete slide.mediaSpeed;
+      delete slide.mediaStart;
+      delete slide.mediaEnd;
+      delete slide.mediaPresenterNav;
+      delete slide.scriptureBook;
+      delete slide.scriptureChapter;
+      delete slide.scriptureVerseStart;
+      delete slide.scriptureVerseEnd;
+      slide.lines = [];
     }
 
     updated[idx] = slide;
@@ -1234,6 +1339,12 @@ const MenuPopup: React.FC<MenuPopupProps> = ({
         ? 'trilingual'
         : mode;
       const normalizedSlides = slides.map(slide => {
+        if (slide.type === 'pptx' && slide.pptx) {
+          return {
+            ...slide,
+            lines: [],
+          };
+        }
         const firstLine = slide.type === 'media'
           ? serializeMediaToText(slide)
           : slide.type === 'quiz' && slide.quizData
@@ -1501,6 +1612,12 @@ const MenuPopup: React.FC<MenuPopupProps> = ({
     }
     if (slideIssues.length > 0) {
       showScriptureAudit(translate('control:savePresentation', 'guardar la presentación'), slideIssues);
+      return;
+    }
+
+    const missingPptxSlide = parsed.slides.find((s) => s.type === 'pptx' && !s.pptx);
+    if (missingPptxSlide) {
+      alert(translate("control:MenuPopup.pptxSlideRequiresPackage", "Selecciona o sube un archivo .pptx para la diapositiva «{{label}}» antes de guardar.", { label: missingPptxSlide.label || 'Presentación' }));
       return;
     }
 
@@ -1819,6 +1936,98 @@ const MenuPopup: React.FC<MenuPopupProps> = ({
                         {translate("control:MenuPopup.symbol_62b67e", ">")}</button>
                     </div>
 
+                    {/* ── PPTX Step Navigation ───────────────────────────────── */}
+                    {activeSlide?.type === 'pptx' && activeSlide.pptx && (() => {
+                      const pptxStepsForSlide = steps
+                        .map((step, globalStepIndex) => ({ step, globalStepIndex }))
+                        .filter(
+                          (entry): entry is { step: Extract<PresentationStep, { type: 'pptx' }>; globalStepIndex: number } =>
+                            entry.step.type === 'pptx' && entry.step.slideIndex === currentSlideIndex,
+                        );
+                      const manifestErr = pptxManifestErrors?.get(activeSlide.pptx.packageId);
+                      const transport = pptxState?.slideId === activeSlide.id ? pptxState?.transport : null;
+                      return (
+                        <div
+                          id="section-pptx-step-controls"
+                          className="rounded-md border border-amber-900/50 bg-gray-950/60 p-2 space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wide text-amber-300">
+                            <span>Paradas PPTX</span>
+                            <span className="font-mono text-[10px] text-gray-400">
+                              {pptxState?.slideId === activeSlide.id
+                                ? `Pág ${pptxState.stop.pageIndex + 1} · paso ${pptxState.stop.completedGroups}`
+                                : 'Sin sincronizar'}
+                            </span>
+                          </div>
+                          {transport && pptxState && emitCommand && (
+                            <div className="flex flex-wrap items-center gap-2" onKeyDown={(event) => event.stopPropagation()}>
+                              {(['PLAY', 'PAUSE', 'STOP'] as const).map((action) => (
+                                <button key={action} type="button"
+                                  disabled={action === 'PLAY' ? (transport.status === 'playing' && !transport.pendingPause) || transport.status === 'ended' : action === 'PAUSE' && (transport.status !== 'playing' || Boolean(transport.pendingPause))}
+                                  className="rounded border border-gray-700 bg-gray-800 px-2 py-1 text-xs disabled:opacity-40"
+                                  onClick={() => emitCommand({ command: 'PPTX_TRANSPORT', action, instanceId: pptxState.instanceId, expectedVersion: transport.version })}>
+                                  {action === 'PLAY' ? translate('control:AudioPanel.play', 'Reproducir') : action === 'PAUSE'
+                                    ? translate('control:AudioPanel.pause', 'Pausar') : translate('control:PptxTransport.stop', 'Detener')}
+                                </button>
+                              ))}
+                              {transport.pendingPause && <span role="status" className="text-xs text-amber-200">
+                                {translate('control:PptxTransport.pendingPause', 'Pausa al finalizar el movimiento')}
+                              </span>}
+                            </div>
+                          )}
+                          {manifestErr ? (
+                            <div className="text-[11px] text-red-300 bg-red-950/30 border border-red-900/50 rounded-sm px-2 py-1">
+                              {manifestErr.message}
+                            </div>
+                          ) : pptxStepsForSlide.length === 0 ? (
+                            <div className="text-[11px] text-amber-200/80">
+                              Verificando paradas del paquete PPTX…
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={!onSelectStep || currentStepIndex <= 0}
+                                onClick={() => onSelectStep?.(Math.max(0, currentStepIndex - 1))}
+                                className="flex-none px-2 py-1 rounded-sm border border-gray-700 bg-gray-800 hover:bg-gray-700 disabled:opacity-30 text-xs font-bold text-gray-200 cursor-pointer"
+                                title="Parada anterior"
+                              >
+                                &lt;
+                              </button>
+                              <div className="flex-1 flex flex-wrap gap-1 max-h-20 overflow-y-auto">
+                                {pptxStepsForSlide.map(({ step, globalStepIndex }) => {
+                                  const isCurrentStep = globalStepIndex === currentStepIndex;
+                                  return (
+                                    <button
+                                      key={`${step.slideIndex}-${step.stop.pageIndex}-${step.stop.completedGroups}`}
+                                      type="button"
+                                      onClick={() => onSelectStep?.(globalStepIndex)}
+                                      className={`px-2 py-0.5 rounded border text-[11px] font-mono cursor-pointer transition-colors ${
+                                        isCurrentStep
+                                          ? 'border-amber-400 bg-amber-600 text-white font-bold'
+                                          : 'border-gray-700 bg-gray-800 hover:bg-gray-700 text-gray-300'
+                                      }`}
+                                    >
+                                      {step.stop.pageIndex + 1}.{step.stop.completedGroups}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              <button
+                                type="button"
+                                disabled={!onSelectStep || currentStepIndex >= steps.length - 1}
+                                onClick={() => onSelectStep?.(Math.min(steps.length - 1, currentStepIndex + 1))}
+                                className="flex-none px-2 py-1 rounded-sm border border-gray-700 bg-gray-800 hover:bg-gray-700 disabled:opacity-30 text-xs font-bold text-gray-200 cursor-pointer"
+                                title="Siguiente parada"
+                              >
+                                &gt;
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+
                     {/* ── Sefer Control Panel Mini ───────────────────────────────── */}
                     {appMode !== 'seferManual' && isActiveScriptureSlide && scriptureState && (
                       <div id="section-sefer-control-mini" className="rounded-md border border-gray-800 bg-gray-950/50">
@@ -1894,6 +2103,7 @@ const MenuPopup: React.FC<MenuPopupProps> = ({
               verseStart: resolvedScriptureState.verseStart ?? resolvedScriptureState.verse,
             } : scriptureState}
             quizSubslide={activeSlide?.type === 'quiz' ? quizSubslides[quizCurrentSubslideIndex] : undefined}
+            pptxState={pptxState}
             videoState={videoState}
             isMediaMaster={isMediaMaster}
             programAudioEnabled={programAudioEnabled}
@@ -2019,7 +2229,14 @@ const MenuPopup: React.FC<MenuPopupProps> = ({
                 handleAddSlide={handleAddSlide}
                 handleAddMediaSlide={handleAddMediaSlide}
                 handleAddQuizSlide={handleAddQuizSlide}
+                handleAddPptxSlide={handleAddPptxSlide}
                 handleTransliterate={handleTransliterate}
+                pptxCatalog={pptxCatalog}
+                pptxCatalogLoading={pptxCatalogLoading}
+                onReloadPptxCatalog={() => {
+                  void loadPptxCatalog();
+                  onReloadPptxManifests?.();
+                }}
               />)}
           </div>
         </div>

@@ -44,6 +44,13 @@ Una casilla completada aquí no certifica un despliegue distinto.
 
 ## Implementación y mantenimiento pendientes
 
+- [ ] Completar P5 en navegador y dispositivos reales. P1–P4 ofrecen
+  preparación, autoría, reproducción temporizada y audio por ocurrencia según
+  el [contrato PPTX](docs/api/pptx.md). El preparador 1.0.2 requiere regenerar
+  los paquetes anteriores desde sus originales. La aceptación audiovisual
+  necesita comprobar autoplay, offsets, pausa común y recuperación limitada.
+  PDF queda aplazado.
+
 - [x] Cerrar la invalidación de streams Audience ya abiertos al rotar una sesión
   CONTROLLED; comprobar que no reciben proyección posterior sin nueva admisión.
   Resuelto en commit d62b4c6.

@@ -1,3 +1,5 @@
+import { validatePptxSlideConstraints } from './pptx/contract.mjs'
+
 const LIMITS = Object.freeze({
   presentations: 500,
   slidesPerPresentation: 5_000,
@@ -11,7 +13,7 @@ const LIMITS = Object.freeze({
   maxMediaSeconds: 7 * 24 * 60 * 60,
 })
 
-const slideTypes = new Set(['text', 'media', 'tanaj', 'sefer', 'quiz'])
+const slideTypes = new Set(['text', 'media', 'tanaj', 'sefer', 'quiz', 'pptx'])
 const presentationModes = new Set(['standard', 'trilingual'])
 const mediaFits = new Set(['cover', 'contain', 'fill'])
 const syncModes = new Set(['none', 'unilateral', 'bilateral'])
@@ -162,6 +164,7 @@ const validateSlide = (value, path, errors) => {
   }
   if (value.quizData !== undefined) validateQuizData(value.quizData, `${path}.quizData`, errors)
   if (value.type === 'quiz' && value.quizData === undefined) errors.push(`${path}.quizData is required for quiz slides`)
+  validatePptxSlideConstraints(value, path, errors)
 }
 
 export const validatePresentationsPayload = (value) => {

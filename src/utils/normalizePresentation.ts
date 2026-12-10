@@ -55,7 +55,7 @@ export const normalizePresentation = (presentation: Presentation): Presentation 
   if (mode === 'trilingual' && slides.length > 0) {
     const allSlidesAreFallback = slides.every(slide => {
       // Quiz slides don't count as fallback — they have no transliteration lines
-      if (slide.type === 'quiz') return true;
+      if (slide.type === 'quiz' || slide.type === 'pptx') return true;
       const l1 = slide.lines[1] ?? '';
       const l2 = slide.lines[2] ?? '';
       const isL1Fallback = l1 === '-' || l1 === '>-' || l1 === '';
@@ -70,7 +70,7 @@ export const normalizePresentation = (presentation: Presentation): Presentation 
 
   slides = slides.map((slide) => {
     // Quiz slides: never overwrite lines — their content lives in quizData
-    if (slide.type === 'quiz') return slide;
+    if (slide.type === 'quiz' || slide.type === 'pptx') return slide;
 
     const fallbackVal = '-';
     let l1 = slide.lines[1];

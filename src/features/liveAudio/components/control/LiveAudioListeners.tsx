@@ -8,6 +8,7 @@ interface LiveAudioListenersProps {
   participants: LiveAudioParticipant[];
   isControlAuthorized: boolean;
   onGrant: (id: string) => void;
+  onReconnect?: (id: string) => void;
   onKick: (id: string) => void;
   onRescue?: (id: string) => void;
   onBlock?: (id: string) => void;
@@ -21,6 +22,7 @@ export const LiveAudioListeners: React.FC<LiveAudioListenersProps> = ({
   participants,
   isControlAuthorized,
   onGrant,
+  onReconnect,
   onKick,
   onRescue,
   onBlock,
@@ -50,6 +52,7 @@ export const LiveAudioListeners: React.FC<LiveAudioListenersProps> = ({
             participant={p}
             isControlAuthorized={isControlAuthorized}
             onGrant={onGrant}
+            onReconnect={onReconnect}
             onKick={onKick}
             onRescue={onRescue}
             onBlock={onBlock}

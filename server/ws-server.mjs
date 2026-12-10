@@ -1444,6 +1444,7 @@ const createWsServer = (httpServer, onFallbackMessage, snapshotProviders = {}) =
           break
 
         case 'AUDIO_TIMELINE_ACTION': {
+          if (snapshotProviders.isGeneralTimelineAvailable?.() === false) break
           if (meta?.role === 'presenter' && (msg.action?.type === 'SET_DURATION' || msg.action?.type === 'END')) {
             const timeline = applyAction(msg.action)
             broadcast({

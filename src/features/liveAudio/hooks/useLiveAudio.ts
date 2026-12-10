@@ -54,7 +54,7 @@ interface UseLiveAudioResult {
   publishMicrophone: (options?: { musicMode?: boolean }) => Promise<void>;
   republishMicrophone: (options: { musicMode: boolean }) => Promise<void>;
   unpublishMicrophone: () => Promise<void>;
-  retryAudio: () => Promise<void>;
+  retryAudio: (options?: { freshToken?: boolean }) => Promise<void>;
   disconnect: () => void;
   microphoneDiagnostics: LiveAudioMicrophoneDiagnostics;
   localMicrophoneTrack: MediaStreamTrack | null;
@@ -932,7 +932,7 @@ export const useLiveAudio = ({
     requestConnectionToken,
   ]);
 
-  const retryAudio = useCallback(async () => {
+  const retryAudio = useCallback(async (options?: { freshToken?: boolean }) => {
     if (connectingRunRef.current === connectionRunRef.current) return;
     connectionRunRef.current += 1;
     const runId = connectionRunRef.current;
@@ -949,6 +949,14 @@ export const useLiveAudio = ({
     previousRoom?.removeAllListeners();
     await previousRoom?.disconnect(true);
     if (connectionRunRef.current !== runId) return;
+
+    if (options?.freshToken) {
+      tokenRef.current = null;
+      pendingRefreshRef.current = null;
+      participantIdRef.current = null;
+      setParticipantId(null);
+      setParticipantIdentity(null);
+    }
 
     const room = new Room({
       adaptiveStream: false,

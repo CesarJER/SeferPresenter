@@ -415,6 +415,37 @@ describe('useLiveAudio microphone publication', () => {
     expect(hook.result.current.state).toBe('reconnectFailed');
   });
 
+  it('reconnects with a fresh listener token after an invalid refresh without reopening the microphone', async () => {
+    const hook = await renderConnectedHook();
+    const originalFetch = fetch;
+    const requests: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      requests.push(url);
+      if (url.endsWith('refresh-token')) return { ok: false, status: 403, json: async () => ({ code: 'refresh_credential_invalid' }) };
+      return originalFetch(url);
+    }));
+    await act(async () => { await hook.result.current.retryAudio(); });
+    expect(hook.result.current.state).toBe('reconnectFailed');
+    await act(async () => { await hook.result.current.retryAudio({ freshToken: true }); });
+    expect(requests).toEqual(['/api/livekit/refresh-token', '/api/livekit/token']);
+    expect(hook.result.current.state).toBe('connected');
+    expect(hook.result.current.sessionRevision).toBe(2);
+    expect(hook.result.current.isMicrophoneActive).toBe(false);
+    expect(liveKit.rooms[0].disconnect).toHaveBeenCalledWith(true);
+    expect(liveKit.createLocalAudioTrack).not.toHaveBeenCalled();
+  });
+
+  it('respects denied admission when a fresh audio token is requested', async () => {
+    const hook = await renderConnectedHook();
+    const request = vi.fn(async () => ({ ok: false, status: 403, json: async () => ({ code: 'admission_required' }) }));
+    vi.stubGlobal('fetch', request);
+    await act(async () => { await hook.result.current.retryAudio({ freshToken: true }); });
+    expect(request.mock.calls).toHaveLength(1);
+    expect(vi.mocked(fetch).mock.calls[0][0]).toBe('/api/livekit/token');
+    expect(hook.result.current.state).toBe('reconnectFailed');
+    expect(liveKit.createLocalAudioTrack).not.toHaveBeenCalled();
+  });
+
   it.each([[3, 2], [4, 1]])('recovers a server shutdown but respects an administrative removal (%s)', async (reason, expectedRooms) => {
     const hook = await renderConnectedHook();
     vi.useFakeTimers();

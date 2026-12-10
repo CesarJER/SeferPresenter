@@ -26,6 +26,8 @@ import {
 } from './authUtils.mjs'
 import { createVoiceScriptureService } from './voice-scripture-server.mjs'
 import {
+  advancePptxTransport,
+  generatePresentationSteps,
   getDefaultProjectionState,
   makeAudienceSyncStateMessage,
   makeProjectionSyncStateMessage,
@@ -64,6 +66,7 @@ import {
   initializeSeferDataDir,
   resolveSeferDataDir,
 } from './data-directory.mjs'
+import { createPptxPackageRegistry } from './pptx/package-registry.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const rootDir = path.resolve(__dirname, '..')
@@ -75,6 +78,13 @@ const exampleDataDir = path.join(rootDir, 'examples', 'SeferPrivateData')
 const seferDataDir = resolveSeferDataDir({ rootDir })
 const dataInitialization = initializeSeferDataDir({ dataDir: seferDataDir, exampleDir: exampleDataDir })
 const seferDataPaths = getSeferDataPaths(seferDataDir)
+const pptxModuleDir = process.env.SEFER_PPTX_MODULE_DIR?.trim()
+  ? path.resolve(rootDir, process.env.SEFER_PPTX_MODULE_DIR.trim())
+  : path.join(rootDir, 'modules', 'pptx')
+const pptxRegistry = createPptxPackageRegistry({
+  dataDir: seferDataDir,
+  moduleDir: pptxModuleDir,
+})
 const publicI18nConfig = loadI18nConfig(process.env.SEFER_I18N_CONFIG_PATH?.trim()
   ? path.resolve(rootDir, process.env.SEFER_I18N_CONFIG_PATH.trim()) : seferDataPaths.i18n)
 const presentationSessionStore = createPresentationSessionStore({ filePath: seferDataPaths.presentationSession })
@@ -290,6 +300,24 @@ const validateTelemetry = (telemetry, expectedType) => {
 
 const isNullableString = (value) => value === null || typeof value === 'string'
 
+const readBinaryBody = (req, maxBytes = 64 * 1024 * 1024) =>
+  new Promise((resolve, reject) => {
+    const chunks = []
+    let totalLength = 0
+    req.on('data', (chunk) => {
+      chunks.push(chunk)
+      totalLength += chunk.length
+      if (totalLength > maxBytes) {
+        const error = new Error('Body too large')
+        error.code = 'PAYLOAD_TOO_LARGE'
+        reject(error)
+        req.destroy()
+      }
+    })
+    req.on('end', () => resolve(Buffer.concat(chunks)))
+    req.on('error', reject)
+  })
+
 const readBody = (req, maxBytes = 5 * 1024 * 1024) =>
   new Promise((resolve, reject) => {
     const chunks = []
@@ -391,6 +419,7 @@ const walkAssets = (directory, matcher) => {
   const walk = (dir) => {
     if (!fs.existsSync(dir)) return
     for (const file of fs.readdirSync(dir)) {
+      if (dir === directory && file === 'pptx') continue
       const fullPath = path.join(dir, file)
       const stat = fs.statSync(fullPath)
       if (stat.isDirectory()) {
@@ -652,7 +681,24 @@ const logStateChange = (state) => {
   // Removed spammy log
 }
 
+let pptxPlaybackContext = null
+const hasLinkedPptxBackground = (state) => Boolean(
+  state.appMode === 'slides' && state.pptxState?.transport &&
+  state.presentation?.slides?.[state.slideIndex]?.pptx?.background?.mode === 'linked',
+)
+const hasTimedPptxSelection = (state) => Boolean(
+  state.pptxState?.transport || state.presentation?.slides?.[state.slideIndex]?.pptx?.playback === 'timed',
+)
+const mayAcceptLegacyProjection = (state) => !hasTimedPptxSelection(state) && !hasTimedPptxSelection(currentState)
+
 const commitState = (state, metadata = {}) => {
+  const linked = hasLinkedPptxBackground(state)
+  if (linked && !hasLinkedPptxBackground(currentState)) {
+    applyAction({ type: 'STOP' })
+    broadcastTimelineState()
+  }
+  if (linked && state.audioState?.isPlaying) state = { ...state, audioState: { ...state.audioState, isPlaying: false } }
+  if (!state.pptxState?.transport) pptxPlaybackContext = null
   currentState = makeProjectionSyncStateMessage(state, {
     clientId: metadata.clientId,
     origin: metadata.origin,
@@ -713,12 +759,20 @@ const reduceRemoteCommandMessage = (message, sourceMeta, beforeSessionReset) => 
   if (!canReduceRemoteCommand(sourceMeta)) {
     return { ok: false, status: 403, error: 'Control is not authorized to mutate projection state' }
   }
+  if (message.payload?.command === 'AUDIO_STATE_CHANGE' && hasLinkedPptxBackground(currentState)) {
+    return { ok: false, status: 409, error: 'PPTX linked background owns the program background' }
+  }
 
   const now = Date.now()
+  const candidatePresentations = []
+  if (currentState.presentation) candidatePresentations.push(currentState.presentation)
+  if (isObjectRecord(message.payload?.presentation)) candidatePresentations.push(message.payload.presentation)
+  const { manifestsByPackageId } = pptxRegistry.getManifestMapForPresentationsSync(candidatePresentations)
   const result = reduceProjectionCommand(currentState, message.payload, {
     clientId: message.clientId,
     origin: 'control',
     now,
+    pptxManifests: manifestsByPackageId,
   })
   if (!result.ok) {
     return { ok: false, status: 400, error: result.error }
@@ -737,6 +791,15 @@ const reduceRemoteCommandMessage = (message, sourceMeta, beforeSessionReset) => 
     if (presentationId) clearQuizScope(presentationId)
   }
 
+  const nextPptx = result.state.pptxState
+  if (nextPptx?.transport) {
+    const manifest = manifestsByPackageId.get(nextPptx.packageId)
+    pptxPlaybackContext = {
+      pptxManifests: manifestsByPackageId,
+      steps: generatePresentationSteps(result.state.presentation, manifestsByPackageId),
+      positions: new Map(manifest?.timing?.stops.map(({ stop, positionMs }) => [`${stop.pageIndex}:${stop.completedGroups}`, positionMs / 1000])),
+    }
+  }
   const committedState = commitState(result.state, {
     clientId: message.clientId,
     origin: 'control',
@@ -744,7 +807,7 @@ const reduceRemoteCommandMessage = (message, sourceMeta, beforeSessionReset) => 
   })
 
   // Only the local timeline evaluator supplies a null source; payload fields are untrusted.
-  if (sourceMeta !== null && (message.payload.command === 'SELECT_PRESENTATION_AND_SLIDE' || message.payload.command === 'SELECT_STEP')) {
+  if (sourceMeta !== null && !committedState.pptxState && (message.payload.command === 'SELECT_PRESENTATION_AND_SLIDE' || message.payload.command === 'SELECT_STEP')) {
     syncTimelineToSlideSelection({
       presentation: message.payload.presentation || committedState.presentation,
       slideIndex: Number.isInteger(message.payload.slideIndex) ? message.payload.slideIndex : committedState.slideIndex,
@@ -996,6 +1059,10 @@ const handleApi = async (req, res, url) => {
         sendJson(res, 400, { error: 'Invalid state payload: missing or invalid clientId or slideIndex' })
         return true
       }
+      if (!mayAcceptLegacyProjection(parsed)) {
+        sendJson(res, 409, { error: 'Timed PPTX projection uses server commands' })
+        return true
+      }
       commitState(normalizeProjectionState(parsed), {
         clientId: parsed.clientId,
         origin: parsed.origin === 'presenter' ? 'presenter' : 'control',
@@ -1030,6 +1097,10 @@ const handleApi = async (req, res, url) => {
   }
 
   if (url.pathname === '/api/audio-telemetry' && req.method === 'POST') {
+    if (hasLinkedPptxBackground(currentState)) {
+      sendJson(res, 409, { error: 'PPTX linked background owns the program background' })
+      return true
+    }
     try {
       const body = req.operatorBody
       const telemetry = JSON.parse(body)
@@ -1151,6 +1222,77 @@ const handleApi = async (req, res, url) => {
     return true
   }
 
+  if (url.pathname === '/api/pptx/packages' && req.method === 'GET') {
+    const result = await pptxRegistry.listPackages({ includeSourceNames: true })
+    res.setHeader('Cache-Control', 'no-store')
+    sendJson(res, 200, result)
+    return true
+  }
+
+  if (url.pathname === '/api/pptx/prepare' && req.method === 'POST') {
+    try {
+      const body = JSON.parse(await readBody(req) || '{}')
+      const result = await pptxRegistry.prepareSourceFile(body.fileName, {
+        acceptTimingAdjustments: body.acceptTimingAdjustments === true,
+      })
+      if (!result.ok) {
+        sendJson(res, result.status || 422, { code: result.code, error: result.message })
+        return true
+      }
+      sendJson(res, 200, result)
+    } catch (err) {
+      sendJson(res, err instanceof SyntaxError ? 400 : 500, {
+        error: err instanceof SyntaxError ? 'Invalid JSON' : 'Unable to prepare PPTX file',
+      })
+    }
+    return true
+  }
+
+  if (url.pathname === '/api/pptx/upload' && req.method === 'POST') {
+    try {
+      const rawHeader = req.headers['x-file-name']
+      const encodedName = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader
+      const fileName = typeof encodedName === 'string' ? decodeURIComponent(encodedName) : ''
+      const buffer = await readBinaryBody(req, 64 * 1024 * 1024)
+      const result = await pptxRegistry.uploadAndPrepare({ fileName, buffer })
+      if (!result.ok) {
+        sendJson(res, result.status || 422, { code: result.code, error: result.message })
+        return true
+      }
+      sendJson(res, 200, result)
+    } catch (err) {
+      const status = err?.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400
+      sendJson(res, status, { error: err?.message || 'Unable to upload PPTX file' })
+    }
+    return true
+  }
+
+  const pptxPkgMatch = url.pathname.match(/^\/api\/pptx\/packages\/([a-f0-9]{64})$/)
+  if (pptxPkgMatch && req.method === 'GET') {
+    const result = await pptxRegistry.verifyPackage(pptxPkgMatch[1])
+    if (!result.ok) {
+      sendJson(res, result.status, { code: result.code, error: result.message })
+      return true
+    }
+    sendJson(res, 200, { available: true, package: result.manifest })
+    return true
+  }
+
+  if (pptxPkgMatch && req.method === 'DELETE') {
+    const result = await pptxRegistry.deletePackage(pptxPkgMatch[1], readPresentationsCache())
+    if (!result.ok) {
+      sendJson(res, result.status || 400, { code: result.code, error: result.message })
+      return true
+    }
+    sendJson(res, 200, result)
+    return true
+  }
+
+  if (url.pathname.startsWith('/api/pptx/')) {
+    sendJson(res, 404, { error: 'Not found' })
+    return true
+  }
+
   if (url.pathname === '/api/presentations' && req.method === 'GET') {
     try {
       const presentations = readPresentationsCache()
@@ -1170,7 +1312,13 @@ const handleApi = async (req, res, url) => {
         sendJson(res, 400, { error: `Invalid presentations payload: ${formatValidationError(validation)}` })
         return true
       }
-      if (!requireCatalogRevision(req, res, readPresentationsCache())) return true
+      const existingCatalog = readPresentationsCache()
+      const refCheck = await pptxRegistry.validateCatalogReferences(validation.value, existingCatalog)
+      if (!refCheck.ok) {
+        sendJson(res, refCheck.status || 400, { code: refCheck.code, error: refCheck.message })
+        return true
+      }
+      if (!requireCatalogRevision(req, res, existingCatalog)) return true
       const presentations = normalizePresentations(validation.value)
       persistJson(seferDataPaths.presentations, presentations)
       presentationsRawHash = null
@@ -1236,7 +1384,10 @@ const handleApi = async (req, res, url) => {
   return false
 }
 
-const serveFile = (req, res, filePath) => {
+const serveFile = (req, res, filePath, options = {}) => {
+  if (typeof options.cspHeader === 'string' && options.cspHeader) {
+    res.setHeader('Content-Security-Policy', options.cspHeader)
+  }
   const ext = path.extname(filePath).toLowerCase()
   const contentType = contentTypes[ext] || 'application/octet-stream'
   const requestPath = new URL(req.url || '/', 'http://localhost').pathname
@@ -1296,10 +1447,27 @@ const serveFile = (req, res, filePath) => {
   }
 }
 
-const handleStatic = (req, res, url) => {
-  if (!staticDir) return false
-  const requestedPath = decodeURIComponent(url.pathname)
+const handleStatic = async (req, res, url) => {
+  let requestedPath = url.pathname
+  try {
+    requestedPath = decodeURIComponent(url.pathname)
+  } catch {
+    sendJson(res, 400, { error: 'Malformed URL path' })
+    return true
+  }
   const cleanPath = requestedPath === '/' ? '/audience' : requestedPath
+
+  const pptxResolution = await pptxRegistry.resolveStaticRequest(cleanPath)
+  if (pptxResolution.handled) {
+    if (pptxResolution.status !== 200) {
+      sendJson(res, pptxResolution.status, { code: pptxResolution.code, error: pptxResolution.error })
+      return true
+    }
+    serveFile(req, res, pptxResolution.filePath, { cspHeader: pptxResolution.cspHeader })
+    return true
+  }
+
+  if (!staticDir) return false
   const legalDocument = legalDocuments.get(cleanPath)
   if (legalDocument) {
     serveFile(req, res, legalDocument)
@@ -1398,7 +1566,7 @@ const server = http.createServer(async (req, res) => {
     return
   }
 
-  if (handleStatic(req, res, url)) return
+  if (await handleStatic(req, res, url)) return
 
   sendJson(res, 404, { error: 'Static file not found' })
 })
@@ -1410,6 +1578,7 @@ const handleWsMessageFromClient = (msg, meta, beforeSessionReset) => {
       validateTelemetry(msg, msg.type)) return false
   if (msg.type === 'SYNC_STATE') {
     if (meta?.role === 'control' && !canReduceRemoteCommand(meta)) return false
+    if (!mayAcceptLegacyProjection(msg)) return false
     commitState(normalizeProjectionState(msg), {
       clientId: msg.clientId,
       origin: msg.origin === 'presenter' ? 'presenter' : 'control',
@@ -1424,6 +1593,7 @@ const handleWsMessageFromClient = (msg, meta, beforeSessionReset) => {
     }
     return result.ok
   } else if (msg.type === 'AUDIO_TELEMETRY') {
+    if (hasLinkedPptxBackground(currentState)) return false
     currentState = { ...currentState, audioState: msg.audioState }
     broadcast(JSON.stringify(msg))
     if (meta?.role === 'presenter' || msg.audioState.lastUpdatedBy === 'projection') {
@@ -1461,6 +1631,12 @@ let lastActiveCueIndex = -1
 let lastSyncMapId = null
 
 const evaluateServerCues = () => {
+  if (pptxPlaybackContext && currentState.pptxState?.transport) {
+    const now = Date.now()
+    const next = advancePptxTransport(currentState, { ...pptxPlaybackContext, now })
+    if (next !== currentState) commitState(next, { origin: 'server', now })
+    return
+  }
   const tl = getTimeline()
   if (tl.status !== 'playing' || tl.syncMode === 'none' || (!tl.syncMapId && !tl.audioSrc)) return
 
@@ -1520,12 +1696,15 @@ if (retiredSessionId) void liveKitApi.onPresentationSessionRotated(retiredSessio
 
 let wsServer
 
+await pptxRegistry.getModuleAvailability()
+
 server.listen(port, () => {
   readAudioSyncMapsCache()
   readPresentationsCache()
   const staticLabel = staticDir ? `, serving ${path.relative(rootDir, staticDir)}` : ''
   wsServer = createWsServer(server, handleWsMessageFromClient, {
     presentationSessionStore,
+    isGeneralTimelineAvailable: () => !hasLinkedPptxBackground(currentState),
     onPresentationSessionRotated: (previousSessionId) => {
       resetTimeline()
       lastActiveCueIndex = -1

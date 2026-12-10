@@ -1,3 +1,13 @@
+import { randomUUID } from 'node:crypto';
+import {
+  checkPptxBlockCompatibility,
+  comparePptxStops,
+  expandPptxBlockStops,
+  isSamePptxStop,
+  validatePptxSelectionGuardValue,
+} from './pptx/contract.mjs';
+import { positionOfPptxStop, pptxPausePosition, pptxPositionSec, reanchorPptx } from './pptx/transport.mjs';
+
 const DEFAULT_AUDIO_STATE = {
   isPlaying: false,
   currentTime: 0,
@@ -24,6 +34,7 @@ const DEFAULT_STATE = {
   scriptureState: null,
   audioState: DEFAULT_AUDIO_STATE,
   quizState: null,
+  pptxState: null,
   autoduckState: { enabled: false, factor: 0.2 },
 };
 
@@ -77,6 +88,7 @@ export const normalizeProjectionState = (state = {}) => {
     scriptureState: source.scriptureState === null || isRecord(source.scriptureState) ? clone(source.scriptureState) : null,
     audioState: { ...clone(DEFAULT_AUDIO_STATE), ...clone(audioState) },
     quizState: source.quizState === null || isRecord(source.quizState) ? clone(source.quizState) : null,
+    pptxState: source.pptxState === null || isRecord(source.pptxState) ? clone(source.pptxState) : null,
     autoduckState: normalizeAutoduckState(source.autoduckState),
   };
 };
@@ -95,6 +107,7 @@ const makeSyncState = (state, metadata = {}) => ({
   scriptureState: state.scriptureState,
   audioState: state.audioState,
   quizState: state.quizState,
+  pptxState: state.pptxState ?? null,
   autoduckState: state.autoduckState,
   stepIndex: state.stepIndex,
   protocolVersion: 1,
@@ -176,9 +189,24 @@ const generateQuizSubslides = (quizData) => {
   return subslides;
 };
 
-const generatePresentationSteps = (presentation) => {
+export const generatePresentationSteps = (presentation, pptxManifests = null) => {
   const steps = [];
   getSlides(presentation).forEach((slide, slideIndex) => {
+    if (slide?.type === 'pptx' && slide.pptx) {
+      const manifest = pptxManifests instanceof Map
+        ? pptxManifests.get(slide.pptx.packageId)
+        : pptxManifests?.[slide.pptx.packageId];
+      for (const stop of expandPptxBlockStops(slide.pptx, manifest)) {
+        steps.push({
+          type: 'pptx',
+          slideIndex,
+          packageId: slide.pptx.packageId,
+          stop: { pageIndex: stop.pageIndex, completedGroups: stop.completedGroups },
+        });
+      }
+      return;
+    }
+
     if (slide?.type === 'quiz' && slide.quizData) {
       generateQuizSubslides(slide.quizData).forEach((_, subslideIndex) => {
         steps.push({ type: 'quiz', slideIndex, subslideIndex });
@@ -305,35 +333,234 @@ const buildScriptureSlideState = (slide, currentScripture, direction = 'forward'
   };
 };
 
-const applySlideSelection = (state, presentation, slideIndex, direction = 'forward', targetVerse, now = Date.now()) => {
+const resolveManifestForPackage = (pptxManifests, packageId) => {
+  if (!pptxManifests || typeof packageId !== 'string') return null;
+  return pptxManifests instanceof Map ? (pptxManifests.get(packageId) ?? null) : (pptxManifests[packageId] ?? null);
+};
+
+const samePptxPolicy = (a, b) => Boolean(a && b &&
+  a.packageId === b.packageId && a.playback === b.playback &&
+  a.background.mode === b.background.mode &&
+  (a.background.mode !== 'linked' || a.background.occurrenceId === b.background.occurrenceId));
+
+const canReusePptxInstance = (prevState, presentation, targetSlide, targetSlideIndex, pptxManifests) => {
+  if (!prevState.pptxState || prevState.appMode !== 'slides') return false;
+  if (!prevState.presentation?.id || prevState.presentation.id !== presentation?.id) return false;
+  if (prevState.pptxState.packageId !== targetSlide.pptx?.packageId) return false;
+  const previousSlide = getSlides(prevState.presentation).find((slide) => slide.id === prevState.pptxState.slideId);
+  if (previousSlide?.type !== 'pptx' || !samePptxPolicy(previousSlide.pptx, targetSlide.pptx)) return false;
+
+  const slides = getSlides(presentation);
+  const prevSlideIndex = slides.findIndex((slide) => slide?.id === prevState.pptxState.slideId);
+  if (prevSlideIndex < 0 || targetSlideIndex < 0) return false;
+
+  const minIdx = Math.min(prevSlideIndex, targetSlideIndex);
+  const maxIdx = Math.max(prevSlideIndex, targetSlideIndex);
+  for (let i = minIdx; i <= maxIdx; i += 1) {
+    const candidate = slides[i];
+    if (!candidate || candidate.type !== 'pptx' || !candidate.pptx) return false;
+    if (!samePptxPolicy(candidate.pptx, targetSlide.pptx)) return false;
+    if (i > minIdx) {
+      const manifest = resolveManifestForPackage(pptxManifests, targetSlide.pptx.packageId);
+      const previous = slides[i - 1].pptx;
+      const lastIdx = manifest?.stops.findIndex((s) => isSamePptxStop(s, previous.range.last)) ?? -1;
+      if (!manifest || !checkPptxBlockCompatibility(candidate.pptx, manifest).ok ||
+          !checkPptxBlockCompatibility(previous, manifest).ok || lastIdx < 0 ||
+          !manifest.stops[lastIdx + 1] || !isSamePptxStop(manifest.stops[lastIdx + 1], candidate.pptx.range.first)) return false;
+    }
+  }
+  return true;
+};
+
+const buildPptxProjectionState = (prevState, presentation, slide, slideIndex, stop, metadata = {}) => {
+  const createId = typeof metadata.createId === 'function' ? metadata.createId : () => randomUUID();
+  const reuseInstance = canReusePptxInstance(prevState, presentation, slide, slideIndex, metadata.pptxManifests);
+  const instanceId = reuseInstance ? prevState.pptxState.instanceId : createId();
+  let transport = null;
+  if (slide.pptx.playback === 'timed') {
+    const manifest = resolveManifestForPackage(metadata.pptxManifests, slide.pptx.packageId);
+    const timing = manifest?.timing;
+    if (timing) {
+      const previous = reuseInstance ? prevState.pptxState.transport : null;
+      const previousStatus = prevState.appMode === 'slides' && prevState.presentation?.id === presentation?.id
+        ? prevState.pptxState?.transport : null;
+      const slides = getSlides(presentation);
+      let endStop = slide.pptx.range.last;
+      for (let i = slideIndex + 1; i < slides.length; i += 1) {
+        const next = slides[i]?.pptx;
+        if (slides[i].type !== 'pptx' || !samePptxPolicy(next, slide.pptx) ||
+            !checkPptxBlockCompatibility(next, manifest).ok) break;
+        const lastIndex = manifest.stops.findIndex((candidate) => isSamePptxStop(candidate, endStop));
+        if (!isSamePptxStop(manifest.stops[lastIndex + 1], next.range.first)) break;
+        endStop = next.range.last;
+      }
+      const now = metadata.now ?? Date.now();
+      const position = positionOfPptxStop(timing, stop);
+      transport = {
+        timelineId: instanceId,
+        version: previous ? previous.version + 1 : 0,
+        status: previousStatus?.status === 'playing' && now < (previousStatus.pendingPause?.serverTimeMs ?? Infinity) &&
+          pptxPositionSec(previousStatus, now) < previousStatus.endPositionSec ? 'playing' : previousStatus ? 'paused' : 'idle',
+        basePositionSec: position,
+        baseServerTimeMs: now,
+        endPositionSec: isSamePptxStop(endStop, manifest.stops.at(-1)) ? timing.durationMs / 1000 : positionOfPptxStop(timing, endStop),
+        endStop: { ...endStop },
+        pendingPause: null,
+      };
+    }
+  }
+  return {
+    instanceId,
+    operationId: createId(),
+    slideId: slide.id,
+    packageId: slide.pptx.packageId,
+    stop: { pageIndex: stop.pageIndex, completedGroups: stop.completedGroups },
+    transport,
+  };
+};
+
+// This path is called by the server clock only. Clients cannot submit a clock tick.
+export const advancePptxTransport = (state, metadata = {}) => {
+  const current = state.pptxState;
+  const transport = current?.transport;
+  if (state.appMode !== 'slides' || transport?.status !== 'playing') return state;
+  const manifest = resolveManifestForPackage(metadata.pptxManifests, current.packageId);
+  if (!manifest?.timing) return state;
+  const now = metadata.now ?? Date.now();
+  const position = pptxPositionSec(transport, now);
+  const pauseDue = transport.pendingPause && now >= transport.pendingPause.serverTimeMs;
+  const ended = position >= transport.endPositionSec && !pauseDue;
+  const steps = metadata.steps ?? generatePresentationSteps(state.presentation, metadata.pptxManifests);
+  const positions = metadata.positions ?? new Map(manifest.timing.stops.map(({ stop, positionMs }) => [`${stop.pageIndex}:${stop.completedGroups}`, positionMs / 1000]));
+  let stepIndex = state.stepIndex;
+  for (let i = stepIndex + 1; i < steps.length; i += 1) {
+    const next = steps[i];
+    if (next.type !== 'pptx' || next.packageId !== current.packageId ||
+        comparePptxStops(next.stop, steps[i - 1].stop) <= 0 ||
+        comparePptxStops(next.stop, transport.endStop) > 0) break;
+    const nextPosition = positions.get(`${next.stop.pageIndex}:${next.stop.completedGroups}`);
+    if (!Number.isFinite(nextPosition) || nextPosition > position + 0.000000001) break;
+    stepIndex = i;
+  }
+  if (!pauseDue && !ended && stepIndex === state.stepIndex) return state;
+  const step = steps[stepIndex];
+  if (step?.type !== 'pptx') return state;
+  const slide = getSlides(state.presentation)[step.slideIndex];
+  return {
+    ...state,
+    stepIndex,
+    slideIndex: step.slideIndex,
+    pptxState: {
+      ...current, slideId: slide.id, stop: step.stop,
+      transport: pauseDue || ended ? reanchorPptx(transport, pauseDue ? 'paused' : 'ended', position, now) : transport,
+    },
+  };
+};
+
+const applyPptxTransport = (state, payload, metadata, now) => {
+  const current = state.pptxState;
+  const previous = current?.transport;
+  if (state.appMode !== 'slides' || !previous || payload.instanceId !== current.instanceId ||
+      previous.version !== payload.expectedVersion) return makeError('Stale PPTX transport command');
+  const manifest = resolveManifestForPackage(metadata.pptxManifests, current.packageId);
+  const slide = getActiveSlide(state);
+  if (!slide?.pptx || !checkPptxBlockCompatibility(slide.pptx, manifest).ok || !manifest?.timing) return makeError('PPTX timing is unavailable');
+  const settled = advancePptxTransport(state, { ...metadata, now });
+  const transport = settled.pptxState.transport;
+  let next;
+  if (payload.action === 'STOP') {
+    const stop = getActiveSlide(settled).pptx.range.first;
+    const stepIndex = generatePresentationSteps(settled.presentation, metadata.pptxManifests).findIndex(
+      (step) => step.slideIndex === settled.slideIndex && step.type === 'pptx' && isSamePptxStop(step.stop, stop),
+    );
+    if (stepIndex < 0) return makeError('Missing PPTX range start');
+    return makeOk({
+      ...settled, stepIndex,
+      pptxState: {
+        ...settled.pptxState, stop, operationId: (metadata.createId ?? randomUUID)(),
+        transport: reanchorPptx(transport, 'idle', positionOfPptxStop(manifest.timing, stop), now),
+      },
+    });
+  }
+  const position = pptxPositionSec(transport, now);
+  if (payload.action === 'PLAY') {
+    if (transport.status === 'ended') return makeError('PPTX range has ended; select a stop or press Stop');
+    if (transport.status === 'playing') {
+      if (!transport.pendingPause) return makeOk(settled);
+      next = { ...transport, pendingPause: null, version: transport.version + 1 };
+    } else {
+      const first = manifest.timing.stops[0];
+      const start = transport.status === 'idle' && isSamePptxStop(settled.pptxState.stop, first.stop) ? 0 : position;
+      next = reanchorPptx(transport, 'playing', start, now);
+    }
+  } else {
+    if (transport.status !== 'playing' || transport.pendingPause) return makeOk(settled);
+    const boundary = pptxPausePosition(manifest.timing, position, transport.endStop);
+    next = boundary > position
+      ? { ...transport, version: transport.version + 1, pendingPause: {
+          positionSec: boundary, serverTimeMs: transport.baseServerTimeMs + (boundary - transport.basePositionSec) * 1000,
+        } }
+      : reanchorPptx(transport, 'paused', position, now);
+  }
+  return makeOk({
+    ...settled,
+    pptxState: { ...settled.pptxState, operationId: (metadata.createId ?? randomUUID)(), transport: next },
+  });
+};
+
+const applySlideSelection = (state, presentation, slideIndex, direction = 'forward', targetVerse, now = Date.now(), metadata = {}) => {
   const next = normalizeProjectionState({
     ...state,
     presentation: presentation === undefined ? state.presentation : presentation,
     slideIndex,
     videoState: null,
   });
-  const steps = generatePresentationSteps(next.presentation);
+  const slide = getActiveSlide(next);
+  const steps = generatePresentationSteps(next.presentation, metadata.pptxManifests);
   let stepIndex = 0;
 
-  if (slideIndex >= 0 && steps.length > 0) {
-    if (targetVerse) {
-      const found = steps.findIndex((step) =>
-        step.slideIndex === slideIndex && step.type === 'scripture' && step.verse === String(targetVerse)
-      );
-      stepIndex = found >= 0 ? found : getFirstStepIndexForSlide(slideIndex, steps);
-    } else if (direction === 'backward') {
-      const reversedIndex = [...steps].reverse().findIndex((step) => step.slideIndex === slideIndex);
-      stepIndex = reversedIndex >= 0 ? steps.length - 1 - reversedIndex : getFirstStepIndexForSlide(slideIndex, steps);
-    } else {
-      stepIndex = getFirstStepIndexForSlide(slideIndex, steps);
+  if (slide?.type === 'pptx' && slide.pptx) {
+    const manifest = resolveManifestForPackage(metadata.pptxManifests, slide.pptx.packageId);
+    const compat = checkPptxBlockCompatibility(slide.pptx, manifest);
+    if (!compat.ok) {
+      return makeError(compat.message || 'PPTX package is unavailable or incompatible');
     }
+    const matchingStepIndexes = [];
+    steps.forEach((step, idx) => {
+      if (step.slideIndex === slideIndex && step.type === 'pptx') matchingStepIndexes.push(idx);
+    });
+    if (matchingStepIndexes.length === 0) {
+      return makeError('PPTX slide has no valid stops in the current package');
+    }
+    stepIndex = direction === 'backward'
+      ? matchingStepIndexes[matchingStepIndexes.length - 1]
+      : matchingStepIndexes[0];
+    const targetStep = steps[stepIndex];
+    next.stepIndex = stepIndex;
+    next.appMode = 'slides';
+    next.pptxState = buildPptxProjectionState(state, next.presentation, slide, slideIndex, targetStep.stop, metadata);
+  } else {
+    if (slideIndex >= 0 && steps.length > 0) {
+      if (targetVerse) {
+        const found = steps.findIndex((step) =>
+          step.slideIndex === slideIndex && step.type === 'scripture' && step.verse === String(targetVerse)
+        );
+        stepIndex = found >= 0 ? found : getFirstStepIndexForSlide(slideIndex, steps);
+      } else if (direction === 'backward') {
+        const reversedIndex = [...steps].reverse().findIndex((step) => step.slideIndex === slideIndex);
+        stepIndex = reversedIndex >= 0 ? steps.length - 1 - reversedIndex : getFirstStepIndexForSlide(slideIndex, steps);
+      } else {
+        stepIndex = getFirstStepIndexForSlide(slideIndex, steps);
+      }
+    }
+
+    next.stepIndex = stepIndex >= 0 ? stepIndex : 0;
+    const scriptureState = buildScriptureSlideState(slide, state.scriptureState, direction, targetVerse, now);
+    next.appMode = scriptureState ? 'scripture' : 'slides';
+    next.scriptureState = scriptureState ?? state.scriptureState;
+    next.pptxState = null;
   }
 
-  next.stepIndex = stepIndex >= 0 ? stepIndex : 0;
-  const slide = getActiveSlide(next);
-  const scriptureState = buildScriptureSlideState(slide, state.scriptureState, direction, targetVerse, now);
-  next.appMode = scriptureState ? 'scripture' : 'slides';
-  next.scriptureState = scriptureState ?? state.scriptureState;
   const samePresentation = Boolean(state.presentation?.id && state.presentation.id === next.presentation?.id);
   next.quizState = makeInitialQuizState(
     slide,
@@ -347,7 +574,7 @@ const applySlideSelection = (state, presentation, slideIndex, direction = 'forwa
     next.userSelectedBackground = null;
   }
 
-  return next;
+  return makeOk(next);
 };
 
 const calcRemainingMs = (timerState, now) => {
@@ -426,15 +653,26 @@ const validateCommandPayload = (payload) => {
   if (!isRecord(payload) || typeof payload.command !== 'string') return makeError('REMOTE_COMMAND payload must include command');
 
   switch (payload.command) {
+    case 'PPTX_TRANSPORT':
+      if (typeof payload.instanceId !== 'string' || !payload.instanceId.trim() || payload.instanceId.length > 200 ||
+          !Number.isSafeInteger(payload.expectedVersion) || payload.expectedVersion < 0 ||
+          !['PLAY', 'PAUSE', 'STOP'].includes(payload.action)) return makeError('Invalid PPTX transport command');
+      break;
     case 'SELECT_PRESENTATION_AND_SLIDE':
       if (payload.presentation !== null && !isRecord(payload.presentation)) return makeError('presentation must be an object or null');
       if (!isFiniteNumber(payload.slideIndex)) return makeError('slideIndex must be a number');
       if (payload.direction !== undefined && !DIRECTIONS.has(payload.direction)) return makeError('direction must be forward or backward');
       if (payload.targetVerse !== undefined && typeof payload.targetVerse !== 'string') return makeError('targetVerse must be text');
       break;
-    case 'SELECT_STEP':
+    case 'SELECT_STEP': {
       if (!isInteger(payload.stepIndex) || payload.stepIndex < 0) return makeError('stepIndex must be an integer >= 0');
+      if (payload.pptxTarget !== undefined) {
+        const targetErrors = [];
+        validatePptxSelectionGuardValue(payload.pptxTarget, 'pptxTarget', targetErrors);
+        if (targetErrors.length > 0) return makeError(targetErrors[0]);
+      }
       break;
+    }
     case 'TOGGLE_APP_MODE':
       if (!APP_MODES.has(payload.mode)) return makeError('mode is not valid');
       break;
@@ -515,24 +753,71 @@ export const reduceProjectionCommand = (currentState, payload, metadata = {}) =>
   const validation = validateCommandPayload(payload);
   if (!validation.ok) return validation;
 
-  const now = metadata.now || Date.now();
+  const now = metadata.now ?? Date.now();
   const state = normalizeProjectionState(currentState);
 
   switch (payload.command) {
+    case 'PPTX_TRANSPORT':
+      return applyPptxTransport(state, payload, metadata, now);
     case 'SELECT_PRESENTATION_AND_SLIDE':
-      return makeOk(applySlideSelection(
+      return applySlideSelection(
         state,
         payload.presentation,
         payload.slideIndex,
         payload.direction || 'forward',
         payload.targetVerse,
         now,
-      ));
+        metadata,
+      );
 
     case 'SELECT_STEP': {
-      const steps = generatePresentationSteps(state.presentation);
+      const steps = generatePresentationSteps(state.presentation, metadata.pptxManifests);
       const step = steps[payload.stepIndex];
-      if (!step) return makeError('stepIndex is outside the current presentation');
+      if (!step) {
+        if (payload.pptxTarget) {
+          return makeError('pptxTarget stepIndex is outside the current validated presentation');
+        }
+        return makeError('stepIndex is outside the current presentation');
+      }
+
+      if (payload.pptxTarget !== undefined && step.type !== 'pptx') {
+        return makeError('pptxTarget cannot target a non-PPTX step');
+      }
+
+      if (step.type === 'pptx') {
+        const target = payload.pptxTarget;
+        if (!target) {
+          return makeError('pptxTarget selection guard is required for PPTX steps');
+        }
+        const slide = getSlides(state.presentation)[step.slideIndex] || null;
+        if (
+          !state.presentation?.id ||
+          state.presentation.id !== target.presentationId ||
+          !slide ||
+          slide.type !== 'pptx' ||
+          !slide.pptx ||
+          slide.id !== target.slideId ||
+          step.packageId !== target.packageId ||
+          slide.pptx.packageId !== target.packageId ||
+          !isSamePptxStop(step.stop, target.stop)
+        ) {
+          return makeError('pptxTarget context guard mismatch');
+        }
+        const manifest = resolveManifestForPackage(metadata.pptxManifests, slide.pptx.packageId);
+        const compat = checkPptxBlockCompatibility(slide.pptx, manifest);
+        if (!compat.ok) {
+          return makeError(compat.message || 'PPTX package is unavailable or incompatible');
+        }
+        return makeOk({
+          ...state,
+          slideIndex: step.slideIndex,
+          stepIndex: payload.stepIndex,
+          appMode: 'slides',
+          videoState: null,
+          pptxState: buildPptxProjectionState(state, state.presentation, slide, step.slideIndex, step.stop, metadata),
+          quizState: state.quizState,
+        });
+      }
 
       if (step.type === 'normal') {
         return makeOk({
@@ -541,6 +826,7 @@ export const reduceProjectionCommand = (currentState, payload, metadata = {}) =>
           stepIndex: payload.stepIndex,
           appMode: 'slides',
           videoState: null,
+          pptxState: null,
           quizState: state.quizState,
         });
       }
@@ -554,6 +840,7 @@ export const reduceProjectionCommand = (currentState, payload, metadata = {}) =>
           stepIndex: payload.stepIndex,
           appMode: 'slides',
           videoState: null,
+          pptxState: null,
           quizState: slideChanged
             ? makeInitialQuizState(slide, 'forward', state.presentation, state.quizState)
             : state.quizState,
@@ -568,6 +855,7 @@ export const reduceProjectionCommand = (currentState, payload, metadata = {}) =>
         stepIndex: payload.stepIndex,
         appMode: 'scripture',
         videoState: null,
+        pptxState: null,
         scriptureState: buildScriptureSlideState(slide, state.scriptureState, 'forward', step.verse, now),
         quizState: state.quizState,
       });
@@ -580,6 +868,7 @@ export const reduceProjectionCommand = (currentState, payload, metadata = {}) =>
         return makeOk({
           ...state,
           appMode: 'seferManual',
+          pptxState: null,
           scriptureState: source ? {
             ...source,
             verseStart: source.verse,
@@ -595,14 +884,23 @@ export const reduceProjectionCommand = (currentState, payload, metadata = {}) =>
         const slide = getActiveSlide(state);
         const restored = buildScriptureSlideState(slide, state.scriptureState, 'forward', undefined, now);
         const returnsToScripture = Boolean(restored && (slide?.type === 'sefer' || slide?.type === 'tanaj'));
+        let nextPptxState = null;
+        if (!returnsToScripture && slide?.type === 'pptx' && slide.pptx) {
+          const steps = generatePresentationSteps(state.presentation, metadata.pptxManifests);
+          const step = steps[state.stepIndex];
+          if (step && step.type === 'pptx' && step.slideIndex === state.slideIndex) {
+            nextPptxState = buildPptxProjectionState(state, state.presentation, slide, state.slideIndex, step.stop, metadata);
+          }
+        }
         return makeOk({
           ...state,
           appMode: returnsToScripture ? 'scripture' : 'slides',
+          pptxState: returnsToScripture ? null : nextPptxState,
           scriptureState: restored ?? state.scriptureState,
         });
       }
 
-      return makeOk({ ...state, appMode: payload.mode });
+      return makeOk({ ...state, appMode: payload.mode, pptxState: payload.mode === 'scripture' ? null : state.pptxState });
     }
 
     case 'TOGGLE_BG_LOCK': {
@@ -635,6 +933,7 @@ export const reduceProjectionCommand = (currentState, payload, metadata = {}) =>
       return makeOk({
         ...state,
         appMode: state.appMode === 'seferManual' ? 'seferManual' : 'scripture',
+        pptxState: null,
         scriptureState: {
           bookEs: String(projected.bookEs ?? ''),
           bookHeb: String(projected.bookHeb ?? ''),
@@ -666,14 +965,15 @@ export const reduceProjectionCommand = (currentState, payload, metadata = {}) =>
       const nextIndex = payload.direction === 'next' ? state.slideIndex + 1 : state.slideIndex - 1;
       const slides = getSlides(state.presentation);
       if (nextIndex < 0 || nextIndex >= slides.length) return makeOk(state);
-      return makeOk(applySlideSelection(
+      return applySlideSelection(
         state,
         state.presentation,
         nextIndex,
         payload.direction === 'next' ? 'forward' : 'backward',
         undefined,
         now,
-      ));
+        metadata,
+      );
     }
 
     case 'SCRIPTURE_ESCAPE': {
@@ -681,9 +981,18 @@ export const reduceProjectionCommand = (currentState, payload, metadata = {}) =>
         const slide = getActiveSlide(state);
         const restored = buildScriptureSlideState(slide, state.scriptureState, 'forward', undefined, now);
         const returnsToScripture = Boolean(restored && (slide?.type === 'sefer' || slide?.type === 'tanaj'));
+        let nextPptxState = null;
+        if (!returnsToScripture && slide?.type === 'pptx' && slide.pptx) {
+          const steps = generatePresentationSteps(state.presentation, metadata.pptxManifests);
+          const step = steps[state.stepIndex];
+          if (step && step.type === 'pptx' && step.slideIndex === state.slideIndex) {
+            nextPptxState = buildPptxProjectionState(state, state.presentation, slide, state.slideIndex, step.stop, metadata);
+          }
+        }
         return makeOk({
           ...state,
           appMode: returnsToScripture ? 'scripture' : 'slides',
+          pptxState: returnsToScripture ? null : nextPptxState,
           scriptureState: restored ?? state.scriptureState,
         });
       }

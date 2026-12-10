@@ -1,4 +1,5 @@
 import { validatePresentationsPayload } from './content-validation.mjs'
+import { validatePptxProjectionStateValue } from './pptx/contract.mjs'
 import { validateProjectionCommandPayload } from './projection-state-reducer.mjs'
 
 const WS_ORDINARY_PAYLOAD_BYTES = 64 * 1024
@@ -143,6 +144,11 @@ const isQuizState = (quiz) => quiz === null || (isRecord(quiz) &&
     Array.isArray(value) && value.every((id) => typeof id === 'string'))) &&
   optional(quiz.feedbackSound, (sound) => sound === null || (isRecord(sound) &&
     ['applause', 'mal', 'bip'].includes(sound.type) && isNonNegative(sound.timestamp))))
+const isPptxState = (pptxState) => {
+  if (pptxState === null) return true
+  const errors = []
+  return validatePptxProjectionStateValue(pptxState, 'pptxState', errors) && errors.length === 0
+}
 const isAudioState = (audio) => isRecord(audio) && typeof audio.isPlaying === 'boolean' &&
   Number.isFinite(audio.currentTime) && Number.isFinite(audio.duration) && Number.isFinite(audio.volume) &&
   audio.volume >= 0 && audio.volume <= 1 && isNullableString(audio.audioSrc) && isNullableString(audio.activeSyncMapId) &&
@@ -164,6 +170,7 @@ const validateLargePresentationMessage = (msg, role, bytes) => {
       isNullableString(msg.lockedBackgroundValue) && isNullableString(msg.userSelectedBackground) &&
       isVideoState(msg.videoState) && ['slides', 'scripture', 'seferManual'].includes(msg.appMode) &&
       isScriptureState(msg.scriptureState) && isAudioState(msg.audioState) && optional(msg.quizState, isQuizState) &&
+      optional(msg.pptxState, isPptxState) &&
       optional(msg.stepIndex, Number.isFinite) && optional(msg.autoduckState, (state) => isRecord(state) &&
         typeof state.enabled === 'boolean' && Number.isFinite(state.factor) && state.factor >= 0 && state.factor <= 1)) {
     presentation = msg.presentation

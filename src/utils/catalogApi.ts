@@ -52,7 +52,17 @@ export async function saveCatalog<T extends { id: string }>(path: string, data: 
       data = merged;
       continue;
     }
-    if (!response.ok) throw new Error(`${path}: HTTP ${response.status}. Tu borrador se conserva.`);
+    if (!response.ok) {
+      let detail = '';
+      try {
+        const body = (await response.json()) as { error?: unknown; message?: unknown };
+        if (typeof body?.error === 'string' && body.error) detail = body.error;
+        else if (typeof body?.message === 'string' && body.message) detail = body.message;
+      } catch {
+        // Ignore non-JSON error bodies.
+      }
+      throw new Error(`${path}: HTTP ${response.status}${detail ? ` (${detail})` : ''}. Tu borrador se conserva.`);
+    }
     const next = response.headers.get('ETag');
     if (next) revisions.set(data, { etag: next, snapshot: structuredClone(data) });
     return data;

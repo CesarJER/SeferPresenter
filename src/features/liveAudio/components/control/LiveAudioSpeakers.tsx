@@ -11,6 +11,7 @@ interface LiveAudioSpeakersProps {
   onSelectVoice?: (id: string) => void;
   isControlAuthorized: boolean;
   onRevoke: (id: string) => void;
+  onReconnect?: (id: string) => void;
   onMute: (id: string) => void;
   onKick: (id: string) => void;
   onRescue?: (id: string) => void;
@@ -28,6 +29,7 @@ export const LiveAudioSpeakers: React.FC<LiveAudioSpeakersProps> = ({
   onSelectVoice,
   isControlAuthorized,
   onRevoke,
+  onReconnect,
   onMute,
   onKick,
   onRescue,
@@ -62,6 +64,7 @@ export const LiveAudioSpeakers: React.FC<LiveAudioSpeakersProps> = ({
             onSelectVoice={onSelectVoice}
             isControlAuthorized={isControlAuthorized}
             onRevoke={onRevoke}
+            onReconnect={onReconnect}
             onMute={onMute}
             onKick={onKick}
             onRescue={onRescue}

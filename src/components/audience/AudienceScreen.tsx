@@ -4,6 +4,7 @@ import type { QuizSubslide, QuizTimerState } from '../../types/quiz';
 import type { AutoduckState } from '../../types/sync';
 import { useAudienceAnswers } from '../../hooks/useQuizAnswers';
 import PresenterScreen from '../presenter/PresenterScreen';
+import type { PptxProjectionState } from '../../types/pptx';
 import SeferReaderScreen from '../presenter/SeferReaderScreen';
 import { QuizAudienceView } from '../quiz/QuizAudienceView';
 import { useAudienceLiveAudio } from '../../features/liveAudio/components/audience/AudienceLiveAudioContext';
@@ -30,6 +31,7 @@ interface AudienceScreenProps {
   autoduckState?: AutoduckState;
   onPlaybackBlocked?: (blocked: boolean) => void;
   serverNow?: () => number;
+  pptxState?: PptxProjectionState | null;
 }
 
 const AudienceScreen = ({
@@ -50,6 +52,7 @@ const AudienceScreen = ({
   autoduckState,
   onPlaybackBlocked,
   serverNow,
+  pptxState = null,
 }: AudienceScreenProps) => {
   const audienceAnswers = useAudienceAnswers(presentationId);
   const activeSubslide = quizSubslides[quizCurrentSubslideIndex];
@@ -161,6 +164,8 @@ const AudienceScreen = ({
           onPlaybackBlocked={onPlaybackBlocked}
           enableDriftCorrection={true}
           serverNow={serverNow}
+          pptxState={pptxState}
+          requirePptxProjectionState={true}
         />
       </div>
       {needsFallback && liveAudioPanel && <div className="fixed bottom-12 start-0 end-0 z-60 pointer-events-auto">{liveAudioPanel}</div>}

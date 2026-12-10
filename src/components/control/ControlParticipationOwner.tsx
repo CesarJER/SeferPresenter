@@ -1095,6 +1095,24 @@ export default function ControlParticipationOwner({
       .forEach(p => void doModerationAction('grant-speak', p.participantId));
   }, [doModerationAction, participants]);
 
+  const handleReconnectAudio = useCallback(async (id: string) => {
+    if (!isCurrentControl()) return;
+    const epoch = getEpoch();
+    const recipient = getRecipient(id);
+    const failure = translate('liveAudio:LiveAudioControlContainer.couldNotApplyTheModerationAction', 'No se pudo aplicar la acción de moderación');
+    setModerationError(null);
+    try {
+      if (!recipient) throw new Error(failure);
+      const sent = await sendPrivateSignalToParticipant(id, recipient.publicKey, {
+        type: 'RECONNECT_AUDIO', presentationSessionId,
+      }, () => getEpoch() === epoch && getRecipient(id)?.epoch === recipient.epoch
+        && getRecipient(id)?.publicKey === recipient.publicKey);
+      if (!sent) throw new Error(failure);
+    } catch {
+      if (isCurrentControl() && getEpoch() === epoch) setModerationError(failure);
+    }
+  }, [getEpoch, getRecipient, isCurrentControl, presentationSessionId, sendPrivateSignalToParticipant]);
+
   const handleParticipantMicrophoneConfigChange = useCallback((id: string, config: { volume?: number; musicMode?: boolean }) => {
     setParticipantMicrophoneConfigs(prev => {
       const current = prev[id] || { volume: 100, musicMode: false };
@@ -1303,6 +1321,7 @@ export default function ControlParticipationOwner({
         onMuteAll={handleMuteAll}
         onGrantAllQueue={handleGrantAll}
         onGrant={(id) => void doModerationAction('grant-speak', id)}
+        onReconnect={(id) => void handleReconnectAudio(id)}
         onRevoke={(id) => void doModerationAction('revoke-speak', id)}
         onMute={(id) => void doModerationAction('mute-participant', id)}
         onKick={(id) => void doModerationAction('kick-participant', id)}

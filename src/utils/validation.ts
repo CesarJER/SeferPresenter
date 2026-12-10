@@ -3,6 +3,11 @@ import type { LiveAudioBroadcastMessage, LiveAudioParticipantRole, PrivateContro
 import type { AppMode, Presentation, ScriptureNavState, Slide, VideoState } from '../types/presentation';
 import type { QuizSyncState } from '../types/quiz';
 import type { AutoduckState, BroadcastMessage, DisplayTelemetryState, SyncStatePayload } from '../types/sync';
+import {
+  validatePptxProjectionStateValue,
+  validatePptxSelectionGuardValue,
+  validatePptxSlideConstraints,
+} from './pptxValidation';
 
 export interface ValidationResult<T> {
   ok: boolean;
@@ -36,7 +41,7 @@ const isStringMatrixOrUndefined = (value: unknown): value is string[][] | undefi
     value.every((row) => Array.isArray(row) && row.every((entry) => typeof entry === 'string'))
   );
 
-const slideTypes = new Set(['text', 'media', 'tanaj', 'sefer', 'quiz']);
+const slideTypes = new Set(['text', 'media', 'tanaj', 'sefer', 'quiz', 'pptx']);
 const mediaFits = new Set(['cover', 'contain', 'fill']);
 const quizOptionIds = new Set(['A', 'B', 'C', 'D']);
 const quizTimerStatuses = new Set(['idle', 'running', 'paused', 'expired', 'completed']);
@@ -484,6 +489,8 @@ const validateSlideValue = (value: unknown, path: string): ValidationResult<Slid
     const qr = validateQuizData(value.quizData, `${path}.quizData`);
     if (!qr.ok) errors.push(...qr.errors);
   }
+
+  validatePptxSlideConstraints(value, path, errors);
 
   if (errors.length > 0) return fail(errors);
 
@@ -1145,6 +1152,16 @@ export const validateRemoteStatePayload = (value: unknown): ValidationResult<Par
       else errors.push(...result.errors);
     }
   }
+  if (value.pptxState !== undefined) {
+    if (value.pptxState === null) {
+      next.pptxState = null;
+    } else {
+      const pptxErrors: string[] = [];
+      validatePptxProjectionStateValue(value.pptxState, 'remote.pptxState', pptxErrors);
+      if (pptxErrors.length === 0) next.pptxState = value.pptxState as SyncStatePayload['pptxState'];
+      else errors.push(...pptxErrors);
+    }
+  }
   if (value.clientId !== undefined) {
     if (typeof value.clientId === 'string') {
       next.clientId = value.clientId;
@@ -1303,8 +1320,18 @@ export const validateSyncMessage = (value: unknown): ValidationResult<BroadcastM
           }
           if (payload.targetVerse !== undefined && typeof payload.targetVerse !== 'string') baseErrors.push('targetVerse debe ser texto');
           break;
+        case 'PPTX_TRANSPORT':
+          if (typeof payload.instanceId !== 'string' || !payload.instanceId.trim() || payload.instanceId.length > 200 ||
+              !Number.isSafeInteger(payload.expectedVersion) || Number(payload.expectedVersion) < 0 ||
+              !['PLAY', 'PAUSE', 'STOP'].includes(String(payload.action))) {
+            baseErrors.push('Invalid PPTX transport command');
+          }
+          break;
         case 'SELECT_STEP':
           if (!Number.isInteger(payload.stepIndex) || (payload.stepIndex as number) < 0) baseErrors.push('stepIndex debe ser entero >= 0');
+          if (payload.pptxTarget !== undefined) {
+            validatePptxSelectionGuardValue(payload.pptxTarget, 'payload.pptxTarget', baseErrors);
+          }
           break;
         case 'TOGGLE_APP_MODE':
           if (!appModes.has(payload.mode as string)) baseErrors.push(`Modo invalido: ${payload.mode}`);

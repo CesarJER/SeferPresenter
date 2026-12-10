@@ -101,8 +101,20 @@ La tabla de sintaxis al final se extrajo de RemoteCommandPayload. La enforcement
 está en [reducer](../../server/projection-state-reducer.mjs) y sus validadores;
 el productor es App/main-control y Voice usa SCRIPTURE_PROJECT existente.
 La consecuencia observable es un snapshot de backend, no una promesa de ACK
-dedicado por comando. RESET_STATE con clearSession requiere que persista el
-nuevo límite de sesión; el fallo no debe describirse como reset exitoso.
+dedicado por comando. En bloques `type: 'pptx'`, `SELECT_STEP`
+exige `pptxTarget` (`PptxSelectionGuard`), comprobando presentación, slide,
+paquete, parada y capacidades antes de actualizar `pptxState: PptxProjectionState | null`
+en `SYNC_STATE` (sin incluir HTML, frames ni binarios). RESET_STATE con
+clearSession requiere que persista el nuevo límite de sesión; el fallo no debe
+describirse como reset exitoso.
+
+`PPTX_TRANSPORT` usa `action: PLAY | PAUSE | STOP`, `instanceId` y
+`expectedVersion`. El Control autorizado actúa sobre el estado temporizado
+confirmado. La pausa en movimiento publica una frontera común calculada con
+el mapa. Los saltos conservan `SELECT_STEP`. El reloj general mantiene su
+transporte en modo independiente y se detiene al entrar en fondo vinculado.
+El [contrato PPTX](pptx.md#estado-de-sesión-y-transporte) detalla las fronteras,
+la recuperación y los dos roles de audio.
 
 ## Timeline
 
@@ -280,6 +292,7 @@ Otros payloads emitidos por los clientes actuales:
 | ACCESS_REQUEST | alias | Gate Audience → Control; solicitud técnica de admisión viaja aparte |
 | PRIVATE_MESSAGE | text, alias opcional | Audience/gate → inbox de Control |
 | AUDIO_FALLBACK | state ACTIVE/REQUESTED/GRANTED, note | Audience tras reconexión fallida → Control |
+| RECONNECT_AUDIO | presentationSessionId, igual a la sesión vigente | Control autorizado → Audience admitida y activa; nueva conexión RTC sin captura |
 | VISIBLE_ACTIVE_PARTICIPANTS | participants: string[], updatedAt | Control → Audience con permiso de lista |
 | CHAT_RESPONSE | text, senderNick, timestamp | Control → Audience destinataria |
 | CONTROL_ANNOUNCEMENT | text, senderNick, timestamp | Control → otros Controls |
@@ -295,6 +308,16 @@ con defaults locales para options/detail. No hay un schema runtime exhaustivo
 No confundir validación del envelope por servidor con aplicación de cada schema
 descifrado por cliente; no hay replay histórico duradero ni orden total común
 entre estos payloads.
+
+RECONNECT_AUDIO usa PRIVATE_CONTROL_SIGNAL y exige perfil/clave actuales del
+destinatario. Audience descarta órdenes de otra sesión, sin admisión vigente o
+con participación inactiva/restringida. Libera su conexión RTC y solicita un token
+nuevo al endpoint existente, que vuelve a validar admisión y elige la sala vigente.
+No reutiliza la credencial RTC de renovación anterior ni recarga la página; el quiz,
+sus respuestas y el canal social se conservan. La nueva conexión comienza sin palabra
+concedida ni captura. La aceptación del envío no confirma reconexión: Control observa
+los estados técnicos siguientes. Ambos clientes necesitan esta versión; una pestaña
+suspendida, RTC no disponible o un fallo de red pueden impedir la recuperación.
 
 `ALIASES_SYNC` es además un evento local sintetizado por usePrivateControlSignals
 al descifrar los aliases transferidos durante autorización de Control; su forma
@@ -348,7 +371,7 @@ Fuente: [src/types/sync.ts](../../src/types/sync.ts). Los tipos referenciados si
 
 | Variante | Forma declarada |
 | --- | --- |
-| `SELECT_STEP` | `{ command: 'SELECT_STEP'; stepIndex: number }` |
+| `SELECT_STEP` | `{ command: 'SELECT_STEP'; stepIndex: number; pptxTarget?: PptxSelectionGuard }` |
 | `SELECT_PRESENTATION_AND_SLIDE` | `{ command: 'SELECT_PRESENTATION_AND_SLIDE'; presentation: Presentation \| null; slideIndex: number; direction?: 'forward' \| 'backward'; targetVerse?: string }` |
 | `TOGGLE_APP_MODE` | `{ command: 'TOGGLE_APP_MODE'; mode: AppMode }` |
 | `TOGGLE_BG_LOCK` | `{ command: 'TOGGLE_BG_LOCK'; locked: boolean }` |

@@ -3,18 +3,21 @@ import { useUiTranslation } from '../../i18n/useUiTranslation';
 import React, { useState, useEffect } from 'react';
 import { ChevronDown, ChevronUp, Eye } from 'lucide-react';
 import type { Slide, ScriptureNavState, AppMode, VideoState } from '../../types/presentation';
+import type { PptxProjectionState } from '../../types/pptx';
 import type { QuizSubslide } from '../../types/quiz';
 import type { RemoteCommandPayload, AutoduckState } from '../../types/sync';
 import { sanitizeSlideHtml } from '../../utils/hebrewText';
 import { useSmoothVolume } from '../../hooks/useSmoothVolume';
 import { findScriptureRange } from '../../utils/scriptureLookup';
 import { isImageMedia } from '../../utils/mediaUtils';
+import { LazyPptxSlideHost } from '../../features/pptx/LazyPptxSlideHost';
 
 interface SlideVisualizerProps {
   slide: Slide | null;
   appMode: AppMode;
   scriptureState: ScriptureNavState | null;
   quizSubslide?: QuizSubslide;
+  pptxState?: PptxProjectionState | null;
   children?: React.ReactNode;
   videoState?: VideoState | null;
   onVideoStateChange?: (state: VideoState | null) => void;
@@ -35,6 +38,7 @@ const SlideVisualizer: React.FC<SlideVisualizerProps> = ({
   appMode,
   scriptureState,
   quizSubslide,
+  pptxState = null,
   children,
   videoState,
   isMediaMaster,
@@ -235,13 +239,14 @@ const SlideVisualizer: React.FC<SlideVisualizerProps> = ({
   } else if (slide) {
     lines = slide.lines || [];
     labelText = slide.label || '';
-    if (slide.type === 'media' || lines[0]?.trim() === '[IMAGE]' || lines[0]?.trim() === '[MEDIA]') {
+    if (slide.type === 'media' || slide.type === 'pptx' || lines[0]?.trim() === '[IMAGE]' || lines[0]?.trim() === '[MEDIA]') {
       hideTextBlocks = true;
     }
   }
 
+  const isPptxSlide = slide?.type === 'pptx' && !!slide.pptx;
   const isMediaSlide = slide?.type === 'media' || slide?.lines?.[0]?.trim() === '[IMAGE]' || slide?.lines?.[0]?.trim() === '[MEDIA]';
-  const hasContent = (lines.length > 0 && lines.some(l => l && l.trim() !== '' && l.trim() !== '-')) || !!children || isMediaSlide;
+  const hasContent = (lines.length > 0 && lines.some(l => l && l.trim() !== '' && l.trim() !== '-')) || !!children || isMediaSlide || isPptxSlide;
 
   if (!hasContent) {
     return (
@@ -289,6 +294,11 @@ const SlideVisualizer: React.FC<SlideVisualizerProps> = ({
       {/* Main View Area */}
       {!isCollapsed && (
         <div className={`p-2.5 md:p-3 relative overflow-hidden ${slide?.type === 'media' && slide.mediaSrc ? 'min-h-40' : 'min-h-[60px]'}`}>
+          {isPptxSlide && slide && (
+            <div className="mx-auto mb-2 aspect-video w-full max-h-[540px] max-w-[960px] overflow-hidden rounded-md border border-gray-800 bg-black">
+              <LazyPptxSlideHost slide={slide} pptxState={pptxState} isPreview={true} />
+            </div>
+          )}
           {slide?.type === 'media' && slide.mediaSrc && isImageMedia(slide.mediaSrc) && (
             <img src={slide.mediaSrc} className={`absolute inset-0 w-full h-full object-contain z-0`} alt="" />
           )}
